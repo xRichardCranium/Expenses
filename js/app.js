@@ -1,0 +1,563 @@
+// UI. Plain JavaScript, no build step: edit and reload.
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const view = $('#view');
+
+const S = { tab: 'home', month: monthKey(todayISO()), cats: [], rules: [], editEntry: null, editRecurring: null, draft: null };
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600);
+}
+const catById = id => S.cats.find(c => c.id === id) || { id, name: 'Uncategorized', color: '#999', budget: 0 };
+async function reloadCache() {
+  S.cats = (await DB.all('categories')).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  S.rules = await DB.all('rules');
+}
+function setTop(title, actionHTML = '') { $('#title').textContent = title; $('#topbar-action').innerHTML = actionHTML; }
+
+function go(tab, opts = {}) {
+  S.tab = tab;
+  if (tab !== 'add') { S.editEntry = null; S.draft = null; }
+  if (opts.entry !== undefined) S.editEntry = opts.entry;
+  if (opts.draft !== undefined) S.draft = opts.draft;
+  $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  window.scrollTo(0, 0);
+  render();
+}
+$$('.tabbar button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
+
+async function render() {
+  const fn = { home: renderHome, entries: renderEntries, add: renderAdd, recurring: renderRecurring, settings: renderSettings }[S.tab];
+  await fn();
+}
+
+function monthNav() {
+  return `<div class="monthnav"><button data-m="-1" aria-label="Previous month">‹</button>
+    <strong>${esc(monthLabel(S.month))}</strong><button data-m="1" aria-label="Next month">›</button></div>`;
+}
+function bindMonthNav() {
+  $$('.monthnav button', view).forEach(b => b.addEventListener('click', () => { S.month = shiftMonth(S.month, +b.dataset.m); render(); }));
+}
+
+// ---------------- Overview ----------------
+async function renderHome() {
+  setTop('Overview');
+  const entries = (await DB.all('entries')).filter(e => monthKey(e.date) === S.month);
+  const spentBy = {};
+  entries.forEach(e => { spentBy[e.category] = (spentBy[e.category] || 0) + e.amount; });
+  const total = entries.reduce((s, e) => s + e.amount, 0);
+  const budget = S.cats.reduce((s, c) => s + (+c.budget || 0), 0);
+  const [y, m] = S.month.split('-').map(Number);
+  const isCurrent = S.month === monthKey(todayISO());
+  const daysLeft = isCurrent ? daysInMonth(y, m - 1) - new Date().getDate() + 1 : 0;
+
+  const rows = S.cats.map(c => ({ c, spent: spentBy[c.id] || 0 }))
+    .concat(Object.keys(spentBy).filter(id => !S.cats.some(c => c.id === id)).map(id => ({ c: catById(id), spent: spentBy[id] })))
+    .filter(r => r.spent > 0 || r.c.budget > 0)
+    .sort((a, b) => b.spent - a.spent);
+
+  const ns = S.newStatements || [];
+  const banner = (ns.length ? `<div class="banner" style="background:var(--accent-soft);color:var(--text);border-color:var(--accent)">
+    ${ns.length === 1 ? `New statement in Dropbox: <b>${esc(ns[0].name)}</b>` : `${ns.length} new statements in Dropbox`}
+    <button class="btn inline" id="stmt-review" style="margin-left:6px">Review</button></div>` : '') + await backupBanner();
+  const recur = (await DB.all('recurring')).filter(r => !r.paused && r.nextDate && monthKey(r.nextDate) === S.month);
+
+  view.innerHTML = `${banner}${monthNav()}
+  <div class="card">
+    <div class="muted small">Spent this month</div>
+    <div class="big">${fmtMoney(total)}</div>
+    ${budget ? `<div class="bar"><i class="${barClass(total, budget)}" style="width:${Math.min(100, total / budget * 100)}%"></i></div>
+      <div class="row between small" style="margin-top:6px"><span class="muted">Budget ${fmtMoney(budget)}</span>
+      <span class="${total > budget ? 'over-t' : 'ok-t'}">${total > budget ? fmtMoney(total - budget) + ' over' : fmtMoney(budget - total) + ' left'}</span></div>
+      ${isCurrent && budget > total ? `<div class="muted small" style="margin-top:4px">About ${fmtMoney((budget - total) / daysLeft)} a day for the ${daysLeft} days left</div>` : ''}`
+      : `<div class="muted small" style="margin-top:6px">Set monthly budgets in Settings to track against them.</div>`}
+  </div>
+  <div class="card"><h2>By category</h2>
+    ${rows.length ? rows.map(({ c, spent }) => `
+      <div class="cat-row" data-cat="${esc(c.id)}">
+        <div class="row between"><span class="row"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span>
+        <span><strong>${fmtMoney(spent)}</strong>${c.budget ? `<span class="muted small"> / ${fmtMoney(c.budget)}</span>` : ''}</span></div>
+        ${c.budget ? `<div class="bar"><i class="${barClass(spent, c.budget)}" style="width:${Math.min(100, spent / c.budget * 100)}%"></i></div>` : ''}
+      </div>`).join('') : '<div class="empty">No expenses yet this month.<br>Tap ＋ to add one.</div>'}
+  </div>
+  ${recur.length ? `<div class="card"><h2>Still due this month</h2>${recur.sort((a, b) => a.nextDate.localeCompare(b.nextDate)).map(r => `
+    <div class="list-item"><div class="grow">${esc(r.name)}<div class="muted small">${fmtDay(r.nextDate)}</div></div><div class="amt">${fmtMoney(r.amount)}</div></div>`).join('')}</div>` : ''}`;
+  bindMonthNav();
+  $$('.cat-row', view).forEach(r => r.addEventListener('click', () => { S.filterCat = r.dataset.cat; go('entries'); }));
+  bindBanner();
+  const sr = $('#stmt-review');
+  if (sr) sr.addEventListener('click', () => reviewStatement(S.newStatements[0], sr));
+}
+
+async function checkStatements(quiet) {
+  if (!navigator.onLine || !(await Backup.dropboxConnected())) return;
+  try { S.newStatements = await Statements.findNew(); }
+  catch (e) { if (!quiet) console.warn(e); if (/scope|missing_scope/i.test(e.message)) toast('Dropbox needs the files.metadata.read permission. Add it, then reconnect.'); }
+}
+
+async function reviewStatement(file, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Reading…'; }
+  try {
+    S.importRows = await Statements.analyzeFile(file, S.rules);
+    S.importEditable = true; S.importName = file.name; S.importFile = file;
+    go('settings');
+  } catch (e) {
+    toast(e.message);
+    if (btn) { btn.disabled = false; btn.textContent = 'Review'; }
+  }
+}
+const barClass = (v, b) => v > b ? 'over' : v > b * 0.85 ? 'warn' : '';
+
+async function backupBanner() {
+  const last = await DB.getMeta('lastBackup', 0);
+  const dirty = await DB.getMeta('dirty', false);
+  const any = (await DB.all('entries')).length;
+  if (!any || !dirty || Date.now() - last < 7 * 86400000) return '';
+  const connected = await Backup.dropboxConnected();
+  return `<div class="banner">${last ? 'Last backup was over a week ago.' : 'Your data hasn\'t been backed up yet.'}
+    <button class="btn inline secondary" id="banner-backup" style="margin-left:6px">${connected ? 'Back up to Dropbox' : 'Set up backup'}</button></div>`;
+}
+function bindBanner() {
+  const b = $('#banner-backup'); if (!b) return;
+  b.addEventListener('click', async () => {
+    if (!(await Backup.dropboxConnected())) return go('settings');
+    try { await Backup.dropboxBackup(); toast('Backed up to Dropbox'); render(); } catch (e) { toast(e.message); }
+  });
+}
+
+// ---------------- Entries ----------------
+async function renderEntries() {
+  setTop('Entries');
+  const all = (await DB.all('entries')).filter(e => monthKey(e.date) === S.month);
+  const q = (S.search || '').toLowerCase();
+  const list = all.filter(e => (!S.filterCat || e.category === S.filterCat) &&
+    (!q || (e.merchant + ' ' + e.note + ' ' + catById(e.category).name).toLowerCase().includes(q)))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
+  const total = list.reduce((s, e) => s + e.amount, 0);
+  const byDay = {};
+  list.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+
+  view.innerHTML = `${monthNav()}
+    <div class="row" style="margin-bottom:10px"><input id="search" placeholder="Search" value="${esc(S.search || '')}">
+      <select id="fcat" style="max-width:45%"><option value="">All categories</option>${S.cats.map(c => `<option value="${esc(c.id)}" ${S.filterCat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="muted small">${list.length} entries · ${fmtMoney(total)}</div>
+    ${list.length ? Object.keys(byDay).map(d => `<div class="day-h">${fmtDay(d)}</div><div class="card" style="padding:0 14px">${byDay[d].map(e => `
+      <div class="list-item" data-id="${esc(e.id)}">
+        <span class="dot" style="background:${esc(catById(e.category).color)}"></span>
+        <div class="grow"><div>${esc(e.merchant || catById(e.category).name)}${e.source === 'recurring' ? '<span class="tag">recurring</span>' : e.source === 'receipt' ? '<span class="tag">receipt</span>' : e.source === 'statement' ? '<span class="tag">card</span>' : ''}</div>
+          <div class="muted small">${esc(catById(e.category).name)}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
+        <div class="amt">${fmtMoney(e.amount)}</div></div>`).join('')}</div>`).join('')
+      : '<div class="empty">Nothing here.</div>'}`;
+  bindMonthNav();
+  const s = $('#search');
+  s.addEventListener('input', () => { S.search = s.value; clearTimeout(s._t); s._t = setTimeout(async () => { await renderEntries(); const n = $('#search'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
+  $('#fcat').addEventListener('change', e => { S.filterCat = e.target.value || null; renderEntries(); });
+  $$('.list-item[data-id]', view).forEach(li => li.addEventListener('click', async () => go('add', { entry: await DB.get('entries', li.dataset.id) })));
+}
+
+// ---------------- Add / edit ----------------
+async function renderAdd() {
+  const e = S.editEntry;
+  const d = S.draft || {};
+  setTop(e ? 'Edit expense' : 'Add expense');
+  const cur = e || { date: d.date || todayISO(), amount: d.total ?? '', merchant: d.merchant || '', category: d.category || '', note: '' };
+  view.innerHTML = `
+    ${e ? '' : `<div class="card"><div class="scan-box" id="scanbox">
+      <div><strong>Scan a receipt</strong></div><div class="muted small">Take a photo and the amount, date and store are filled in for you. Reading happens on your phone.</div>
+      <div class="grid2" style="margin-top:10px">
+        <button class="btn inline" id="btn-camera">Take photo</button><button class="btn inline secondary" id="btn-library">Choose photo</button></div>
+      <input type="file" accept="image/*" capture="environment" id="cam" hidden><input type="file" accept="image/*" id="lib" hidden>
+      <div class="progress" id="ocrprog" hidden><i></i></div><div class="muted small" id="ocrstatus"></div>
+      ${d.thumb ? `<img src="${d.thumb}" alt="Receipt">` : ''}
+      ${d.text ? `<details><summary>Text read from receipt</summary><pre class="ocr">${esc(d.text)}</pre></details>` : ''}
+    </div></div>`}
+    <div class="card">
+      <label for="amount">Amount</label>
+      <input id="amount" type="text" inputmode="decimal" placeholder="0.00" value="${cur.amount !== '' ? esc(Number(cur.amount).toFixed(2)) : ''}">
+      <label for="merchant">Where / what</label>
+      <input id="merchant" list="merchants" autocomplete="off" placeholder="e.g. Kroger, Electric bill" value="${esc(cur.merchant)}">
+      <datalist id="merchants"></datalist>
+      <label>Category <span id="autocat" class="tag" hidden>auto</span></label>
+      <div class="chips" id="cats">${S.cats.map(c => `<button class="chip ${cur.category === c.id ? 'sel' : ''}" data-id="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div>
+      <div class="grid2"><div><label for="date">Date</label><input id="date" type="date" value="${esc(cur.date)}"></div>
+        <div><label for="note">Note</label><input id="note" value="${esc(cur.note)}" placeholder="Optional"></div></div>
+      ${e ? '' : `<label class="row" style="margin-top:14px;color:var(--text)"><input type="checkbox" id="isrec"> Repeats (fixed expense)</label>
+        <div id="recopts" hidden><label for="freq">How often</label>${freqSelect('monthly')}</div>`}
+      ${e && e.receipt ? `<details><summary>Receipt photo</summary><img class="thumb" src="${e.receipt}" alt="Receipt"></details>` : ''}
+      <button class="btn" id="save">${e ? 'Save changes' : 'Save expense'}</button>
+      ${e ? '<button class="btn danger" id="del">Delete</button>' : ''}
+    </div>`;
+
+  let category = cur.category, userPicked = !!e;
+  const setCat = (id, auto) => {
+    category = id;
+    $$('#cats .chip').forEach(c => c.classList.toggle('sel', c.dataset.id === id));
+    $('#autocat').hidden = !auto;
+  };
+  $$('#cats .chip').forEach(c => c.addEventListener('click', () => { userPicked = true; setCat(c.dataset.id, false); }));
+  const merchantIn = $('#merchant');
+  const auto = () => { if (userPicked) return; const c = categorize(merchantIn.value, S.rules); if (c) setCat(c, true); };
+  merchantIn.addEventListener('input', auto);
+  if (!category && cur.merchant) auto();
+  if (d.category && !e) $('#autocat').hidden = false;
+
+  // merchant suggestions from history
+  const names = [...new Set((await DB.all('entries')).map(x => x.merchant).filter(Boolean))].sort();
+  $('#merchants').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
+
+  if (!e) {
+    $('#isrec').addEventListener('change', ev => { $('#recopts').hidden = !ev.target.checked; });
+    $('#btn-camera').addEventListener('click', () => $('#cam').click());
+    $('#btn-library').addEventListener('click', () => $('#lib').click());
+    ['#cam', '#lib'].forEach(sel => $(sel).addEventListener('change', ev => ev.target.files[0] && doScan(ev.target.files[0])));
+  }
+
+  $('#save').addEventListener('click', async () => {
+    const amount = parseFloat($('#amount').value.replace(/[$,\s]/g, ''));
+    if (!(amount > 0)) return toast('Enter an amount');
+    if (!category) return toast('Pick a category');
+    const merchant = merchantIn.value.trim();
+    const date = $('#date').value || todayISO();
+    const note = $('#note').value.trim();
+    if (!e && $('#isrec').checked) {
+      // Creates the recurring item; its first entry is generated for the start date.
+      await DB.put('recurring', { id: uid(), name: merchant || catById(category).name, amount, category, note,
+        frequency: $('#freq').value, startDate: date, nextDate: date });
+      await runRecurring();
+    } else {
+      const entry = { ...(e || { id: uid(), created: Date.now(), source: S.draft ? 'receipt' : 'manual' }), amount, merchant, category, date, note };
+      if (!e && S.draft && S.draft.thumb) entry.receipt = S.draft.thumb;
+      await DB.put('entries', entry);
+    }
+    if (merchant) await learnRule(merchant, category);
+    await reloadCache();
+    Backup.changed();
+    toast(e ? 'Saved' : 'Expense added');
+    S.month = monthKey(date);
+    go(e ? 'entries' : 'home');
+  });
+  if (e) $('#del').addEventListener('click', async () => {
+    await DB.del('entries', e.id); Backup.changed(); toast('Deleted'); go('entries');
+  });
+}
+
+async function doScan(file) {
+  const prog = $('#ocrprog'), status = $('#ocrstatus');
+  prog.hidden = false; status.textContent = 'Loading reader (first time takes a moment)…';
+  $$('#scanbox button').forEach(b => (b.disabled = true));
+  try {
+    const r = await Receipt.scan(file, p => { status.textContent = 'Reading receipt…'; prog.firstElementChild.style.width = Math.round(p * 100) + '%'; });
+    const category = categorize(r.merchant, S.rules);
+    S.draft = { ...r, category };
+    renderAdd();
+    toast(r.total ? 'Check the details, then save' : 'Could not find a total. Enter it below.');
+  } catch (err) {
+    console.error(err);
+    status.textContent = 'Could not read that photo: ' + err.message;
+    $$('#scanbox button').forEach(b => (b.disabled = false));
+  }
+}
+
+const FREQS = [['weekly', 'Weekly'], ['biweekly', 'Every 2 weeks'], ['monthly', 'Monthly'], ['quarterly', 'Every 3 months'], ['yearly', 'Yearly']];
+const freqSelect = sel => `<select id="freq">${FREQS.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+const freqLabel = v => (FREQS.find(f => f[0] === v) || [, v])[1];
+const monthlyEquivalent = r => r.amount * ({ weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 }[r.frequency] || 1);
+
+// ---------------- Recurring ----------------
+async function renderRecurring() {
+  if (S.editRecurring) return renderRecurringForm(S.editRecurring);
+  setTop('Recurring', '<button class="btn inline" id="newrec">＋ New</button>');
+  const list = (await DB.all('recurring')).sort((a, b) => (a.nextDate || '').localeCompare(b.nextDate || ''));
+  const monthly = list.filter(r => !r.paused).reduce((s, r) => s + monthlyEquivalent(r), 0);
+  view.innerHTML = `<div class="card"><div class="muted small">Fixed costs, about per month</div><div class="big">${fmtMoney(monthly)}</div>
+    <div class="muted small" style="margin-top:4px">These are added to your entries automatically on their due date.</div></div>
+    <div class="card" style="padding:0 14px">${list.length ? list.map(r => `
+      <div class="list-item" data-id="${esc(r.id)}"><span class="dot" style="background:${esc(catById(r.category).color)}"></span>
+        <div class="grow"><div>${esc(r.name)}${r.paused ? '<span class="tag">paused</span>' : ''}</div>
+        <div class="muted small">${freqLabel(r.frequency)} · next ${r.nextDate ? fmtDay(r.nextDate) : '—'}</div></div>
+        <div class="amt">${fmtMoney(r.amount)}</div></div>`).join('')
+      : '<div class="empty">No recurring expenses yet.<br>Add your mortgage, utilities and subscriptions here.</div>'}</div>`;
+  $('#newrec').addEventListener('click', () => { S.editRecurring = { id: null }; render(); });
+  $$('.list-item', view).forEach(li => li.addEventListener('click', async () => { S.editRecurring = await DB.get('recurring', li.dataset.id); render(); }));
+}
+
+function renderRecurringForm(r) {
+  const isNew = !r.id;
+  setTop(isNew ? 'New recurring' : 'Edit recurring', '<button class="btn inline secondary" id="back">Back</button>');
+  view.innerHTML = `<div class="card">
+    <label for="rname">Name</label><input id="rname" value="${esc(r.name || '')}" placeholder="e.g. Mortgage">
+    <label for="ramount">Amount</label><input id="ramount" inputmode="decimal" value="${r.amount != null ? r.amount.toFixed(2) : ''}" placeholder="0.00">
+    <label for="rcat">Category</label><select id="rcat">${S.cats.map(c => `<option value="${esc(c.id)}" ${r.category === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    <label for="freq">How often</label>${freqSelect(r.frequency || 'monthly')}
+    <div class="grid2"><div><label for="rnext">${isNew ? 'First due date' : 'Next due date'}</label><input type="date" id="rnext" value="${esc(r.nextDate || todayISO())}"></div>
+      <div><label for="rend">End date (optional)</label><input type="date" id="rend" value="${esc(r.endDate || '')}"></div></div>
+    <p class="muted small">Tip: for bills that change each month (like electric), use a typical amount and edit the entry when the real bill arrives.</p>
+    ${isNew ? '' : `<label class="row" style="color:var(--text)"><input type="checkbox" id="rpaused" ${r.paused ? 'checked' : ''}> Paused</label>`}
+    <button class="btn" id="rsave">Save</button>
+    ${isNew ? '' : '<button class="btn danger" id="rdel">Delete (keeps past entries)</button>'}</div>`;
+  $('#back').addEventListener('click', () => { S.editRecurring = null; render(); });
+  $('#rsave').addEventListener('click', async () => {
+    const amount = parseFloat($('#ramount').value.replace(/[$,\s]/g, ''));
+    const name = $('#rname').value.trim();
+    if (!name || !(amount > 0)) return toast('Enter a name and amount');
+    const next = $('#rnext').value || todayISO();
+    const rec = { ...r, id: r.id || uid(), name, amount, category: $('#rcat').value, frequency: $('#freq').value,
+      nextDate: next, endDate: $('#rend').value || null, paused: isNew ? false : $('#rpaused').checked };
+    // the day-of-month anchor follows the next due date
+    rec.startDate = (r.startDate && r.startDate.slice(8) === next.slice(8)) ? r.startDate : next;
+    await DB.put('recurring', rec);
+    const n = await runRecurring();
+    Backup.changed();
+    toast(n ? `Saved · added ${n} past-due entr${n === 1 ? 'y' : 'ies'}` : 'Saved');
+    S.editRecurring = null; render();
+  });
+  if (!isNew) $('#rdel').addEventListener('click', async () => { await DB.del('recurring', r.id); Backup.changed(); S.editRecurring = null; toast('Deleted'); render(); });
+}
+
+// ---------------- Settings ----------------
+async function renderSettings() {
+  if (S.importRows) return renderImport();
+  setTop('Settings');
+  const connected = await Backup.dropboxConnected();
+  const pending = await DB.getMeta('dbx_pending');
+  const last = await DB.getMeta('lastBackup', 0);
+  const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
+  const learned = S.rules.filter(r => r.learned).sort((a, b) => a.pattern.localeCompare(b.pattern));
+  const custom = S.rules.filter(r => !r.learned);
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+
+  view.innerHTML = `
+  ${standalone ? '' : `<div class="banner">To install on iPhone: in Safari tap Share, then <b>Add to Home Screen</b>. It then opens like an app and works offline.</div>`}
+  <div class="card"><h2>Monthly budgets</h2>
+    ${S.cats.map(c => `<div class="row cat-row"><input type="color" value="${esc(c.color)}" data-color="${esc(c.id)}" style="width:38px;height:34px;padding:2px">
+      <input value="${esc(c.name)}" data-name="${esc(c.id)}" class="grow">
+      <input inputmode="decimal" value="${c.budget ? c.budget : ''}" placeholder="$0" data-budget="${esc(c.id)}" style="width:90px">
+      <button class="btn inline danger" data-delcat="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">✕</button></div>`).join('')}
+    <div class="row" style="margin-top:10px"><input id="newcat" placeholder="New category" class="grow"><button class="btn inline" id="addcat">Add</button></div>
+    <div class="muted small" style="margin-top:8px">Total budget: ${fmtMoney(S.cats.reduce((s, c) => s + (+c.budget || 0), 0))} / month</div>
+  </div>
+
+  <div class="card"><h2>Import card statement</h2>
+    <div class="muted small"><b>From screenshots:</b> in your card's app, open recent activity and take screenshots (scroll and take more as needed). Pick them all here.<br>
+      <b>From a CSV file:</b> if the card's website offers a transactions download.<br>You review everything before it's added. Nothing is uploaded.</div>
+    <div class="grid2"><button class="btn" id="imp-shots">Choose screenshots</button><button class="btn secondary" id="imp-csv">Choose CSV file</button></div>
+    <input type="file" id="shotfiles" accept="image/*" multiple hidden><input type="file" id="csvfile" accept=".csv,text/csv,text/plain" hidden>
+    <div class="muted small" id="shotstatus"></div>
+  </div>
+
+  <div class="card"><h2>Dropbox backup</h2>
+    ${connected ? `<div class="small">Connected. Changes back up automatically to <b>Dropbox › Apps › (your app name)</b>. Save card statement PDFs in its <b>credit card statements</b> folder and they're picked up when you open the app.<br>
+        <span class="muted">Last backup: ${last ? new Date(last).toLocaleString() : 'never'}</span></div>
+      <div class="grid2"><button class="btn" id="dbx-now">Back up now</button><button class="btn secondary" id="dbx-restore">Restore from Dropbox</button></div>
+      <button class="btn secondary" id="dbx-check">Check for new statements</button>
+      <button class="btn danger" id="dbx-off">Disconnect</button>`
+    : `<div class="small">One-time setup (about 5 minutes):
+      <ol class="small" style="padding-left:18px">
+        <li>On dropbox.com/developers/apps tap <b>Create app</b>. Choose <b>Scoped access</b> and <b>App folder</b>, and name it (e.g. "Ian Expenses").</li>
+        <li>On the <b>Permissions</b> tab tick <b>files.metadata.read</b>, <b>files.content.write</b> and <b>files.content.read</b>, then Submit.</li>
+        <li>On the <b>Settings</b> tab copy the <b>App key</b> and paste it below.</li></ol></div>
+      <label for="appkey">App key</label><input id="appkey" autocapitalize="off" autocomplete="off" value="${esc(pending ? pending.appKey : '')}">
+      <button class="btn" id="dbx-auth">Open Dropbox to approve</button>
+      <label for="dbxcode">Paste the code Dropbox shows you</label><input id="dbxcode" autocapitalize="off" autocomplete="off">
+      <button class="btn secondary" id="dbx-finish">Connect</button>`}
+  </div>
+
+  <div class="card"><h2>Backup files</h2>
+    <div class="muted small">Save a copy anywhere. On iPhone, choose <b>Save to Files</b> then your Dropbox folder.</div>
+    <button class="btn secondary" id="exp-json">Save full backup (.json)</button>
+    <button class="btn secondary" id="exp-csv">Export spreadsheet (.csv)</button>
+    <button class="btn secondary" id="imp-json">Restore from a backup file</button><input type="file" id="impfile" accept=".json,application/json" hidden>
+    <div class="muted small" style="margin-top:8px">Storage: ${persisted ? 'protected from automatic clearing' : 'may be cleared by iOS if unused for weeks; keep backups on'}.</div>
+  </div>
+
+  <div class="card"><h2>Auto-categorize rules</h2>
+    <div class="muted small">When you save an expense, the app remembers which category you chose for that store.</div>
+    ${learned.length ? learned.map(r => `<div class="list-item"><div class="grow">"${esc(r.pattern)}"<div class="muted small">→ ${esc(catById(r.category).name)}</div></div>
+      <button class="btn inline danger" data-delrule="${esc(r.id)}">✕</button></div>`).join('') : '<div class="muted small" style="margin-top:8px">None learned yet.</div>'}
+    <details><summary>Add a keyword rule</summary>
+      <label for="rkw">If the store name contains</label><input id="rkw" placeholder="e.g. duke energy">
+      <label for="rcat2">Use category</label><select id="rcat2">${S.cats.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>
+      <button class="btn secondary" id="addrule">Add rule</button></details>
+    <details><summary>Built-in keyword lists (${custom.length})</summary>
+      ${custom.map(r => `<div class="small" style="margin-top:8px"><b>${esc(catById(r.category).name)}:</b> <span class="muted">${esc(r.pattern.replace(/\|/g, ', ').replace(/\\/g, ''))}</span></div>`).join('')}</details>
+  </div>
+  <div class="muted small" style="text-align:center;margin:20px 0">All data is stored only on this device.<br>Expenses v${APP_VERSION}</div>`;
+
+  // budgets & categories
+  const saveCat = async (id, patch) => { const c = S.cats.find(x => x.id === id); Object.assign(c, patch); await DB.put('categories', c); Backup.changed(); };
+  $$('[data-budget]').forEach(i => i.addEventListener('change', async () => { await saveCat(i.dataset.budget, { budget: parseFloat(i.value.replace(/[$,\s]/g, '')) || 0 }); renderSettings(); }));
+  $$('[data-name]').forEach(i => i.addEventListener('change', () => i.value.trim() && saveCat(i.dataset.name, { name: i.value.trim() })));
+  $$('[data-color]').forEach(i => i.addEventListener('change', () => saveCat(i.dataset.color, { color: i.value })));
+  $$('[data-delcat]').forEach(b => b.addEventListener('click', async () => {
+    const id = b.dataset.delcat;
+    if (id === 'other') return toast('"Other" is kept for moved entries');
+    const used = (await DB.all('entries')).filter(e => e.category === id);
+    if (!confirm(`Delete "${catById(id).name}"?${used.length ? ` Its ${used.length} entries move to Other.` : ''}`)) return;
+    used.forEach(e => (e.category = 'other')); await DB.putMany('entries', used);
+    const recs = (await DB.all('recurring')).filter(r => r.category === id); recs.forEach(r => (r.category = 'other')); await DB.putMany('recurring', recs);
+    for (const r of S.rules.filter(r => r.category === id && r.learned)) await DB.del('rules', r.id);
+    await DB.del('categories', id); await reloadCache(); Backup.changed(); renderSettings();
+  }));
+  $('#addcat').addEventListener('click', async () => {
+    const name = $('#newcat').value.trim(); if (!name) return;
+    await DB.put('categories', { id: uid(), name, budget: 0, color: '#' + Math.floor(Math.random() * 0xaaaaaa).toString(16).padStart(6, '0'), order: S.cats.length });
+    await reloadCache(); Backup.changed(); renderSettings();
+  });
+
+  // rules
+  $$('[data-delrule]').forEach(b => b.addEventListener('click', async () => { await DB.del('rules', b.dataset.delrule); await reloadCache(); Backup.changed(); renderSettings(); }));
+  $('#addrule').addEventListener('click', async () => {
+    const kw = normalizeMerchant($('#rkw').value); if (kw.length < 2) return toast('Enter a keyword');
+    await DB.put('rules', { id: 'learned-' + kw, pattern: kw, category: $('#rcat2').value, learned: true });
+    await reloadCache(); Backup.changed(); toast('Rule added'); renderSettings();
+  });
+
+  // file backups
+  $('#exp-json').addEventListener('click', async () => {
+    const r = await Backup.shareFile(`expenses-backup-${todayISO()}.json`, JSON.stringify(await Backup.snapshot()), 'application/json');
+    if (r !== 'cancelled') { await DB.setMeta('lastBackup', Date.now()); await DB.setMeta('dirty', false); }
+  });
+  $('#exp-csv').addEventListener('click', async () => Backup.shareFile(`expenses-${todayISO()}.csv`, Backup.csv(await DB.all('entries'), S.cats), 'text/csv'));
+  $('#imp-json').addEventListener('click', () => $('#impfile').click());
+  $('#impfile').addEventListener('change', async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    if (!confirm('Replace all data on this phone with this backup?')) return;
+    try { await Backup.restore(JSON.parse(await f.text())); await reloadCache(); toast('Backup restored'); go('home'); }
+    catch (e) { toast(e.message); }
+  });
+
+  // statement import
+  $('#imp-csv').addEventListener('click', () => $('#csvfile').click());
+  $('#csvfile').addEventListener('change', async ev => {
+    const f = ev.target.files[0]; if (!f) return;
+    try { S.importRows = await Importer.analyze(await f.text(), S.rules); S.importEditable = false; S.importName = f.name; renderSettings(); }
+    catch (e) { toast(e.message); }
+  });
+
+  $('#imp-shots').addEventListener('click', () => $('#shotfiles').click());
+  $('#shotfiles').addEventListener('change', async ev => {
+    const files = [...ev.target.files]; if (!files.length) return;
+    const st = $('#shotstatus'); const texts = [];
+    $$('#imp-shots, #imp-csv').forEach(b => (b.disabled = true));
+    try {
+      for (let i = 0; i < files.length; i++) {
+        st.textContent = `Reading screenshot ${i + 1} of ${files.length}…`;
+        texts.push(await Receipt.readText(files[i]));
+      }
+      const rows = await Importer.analyzeScreenshots(texts, S.rules);
+      if (!rows.length) { st.textContent = 'No transactions found. Make sure amounts like $12.34 are visible.'; $$('#imp-shots, #imp-csv').forEach(b => (b.disabled = false)); return; }
+      S.importRows = rows; S.importEditable = true; S.importName = files.length + ' screenshot' + (files.length > 1 ? 's' : ''); renderSettings();
+    } catch (e) { st.textContent = 'Could not read screenshots: ' + e.message; $$('#imp-shots, #imp-csv').forEach(b => (b.disabled = false)); }
+  });
+
+  // dropbox
+  if (connected) {
+    $('#dbx-now').addEventListener('click', async ev => {
+      ev.target.disabled = true;
+      try { await Backup.dropboxBackup(); toast('Backed up to Dropbox'); renderSettings(); } catch (e) { toast(e.message); ev.target.disabled = false; }
+    });
+    $('#dbx-restore').addEventListener('click', async () => {
+      if (!confirm('Replace all data on this phone with the latest Dropbox backup?')) return;
+      try { await Backup.dropboxRestore(); await reloadCache(); toast('Restored from Dropbox'); go('home'); } catch (e) { toast(e.message); }
+    });
+    $('#dbx-off').addEventListener('click', async () => { await Backup.dropboxDisconnect(); renderSettings(); });
+    $('#dbx-check').addEventListener('click', async ev => {
+      ev.target.disabled = true;
+      await checkStatements(true);
+      if (S.newStatements && S.newStatements.length) go('home'); else { toast('No new statements'); ev.target.disabled = false; }
+    });
+  } else {
+    $('#dbx-auth').addEventListener('click', async () => {
+      const key = $('#appkey').value.trim(); if (!key) return toast('Paste your App key first');
+      window.open(await Backup.dropboxAuthUrl(key), '_blank');
+    });
+    $('#dbx-finish').addEventListener('click', async ev => {
+      const code = $('#dbxcode').value.trim(); if (!code) return toast('Paste the code from Dropbox');
+      ev.target.disabled = true;
+      try { await Backup.dropboxFinish(code); await Backup.dropboxBackup(); await Statements.ensureFolder(await Backup.dropboxToken()); toast('Dropbox connected and backed up'); renderSettings(); }
+      catch (e) { toast(e.message); ev.target.disabled = false; }
+    });
+  }
+}
+
+// ---------------- Statement import preview ----------------
+function renderImport() {
+  const rows = S.importRows;
+  setTop('Review import', '<button class="btn inline secondary" id="imp-cancel">Cancel</button>');
+  const draw = () => {
+    const sel = rows.filter(r => !r.skip);
+    view.innerHTML = `<div class="card"><div class="small muted">${esc(S.importName || '')}</div>
+      <div class="big">${sel.length} of ${rows.length}</div><div class="muted small">will be added · ${fmtMoney(sel.reduce((s, r) => s + r.amount, 0))}.
+      Payments, refunds and likely duplicates start unticked. Tick or untick anything, and fix categories here.</div>
+      <button class="btn" id="imp-go" ${sel.length ? '' : 'disabled'}>Add ${sel.length} expenses</button>
+      ${S.importFile ? '<button class="btn secondary" id="imp-skip">Skip this statement</button>' : ''}</div>
+      <div class="card" style="padding:0 14px">${rows.map((r, i) => `
+        <div class="list-item" style="align-items:flex-start;${r.skip ? 'opacity:.55' : ''}">
+          <input type="checkbox" data-i="${i}" ${r.skip ? '' : 'checked'} style="margin-top:4px;width:22px;height:22px">
+          <div class="grow">${S.importEditable ? `<input data-f="merchant" data-r="${i}" value="${esc(r.merchant)}" style="padding:6px 8px;font-size:15px">
+            <div class="grid2" style="margin-top:6px"><input type="date" data-f="date" data-r="${i}" value="${esc(r.date)}" style="padding:6px 8px;font-size:14px">
+              <input inputmode="decimal" data-f="amount" data-r="${i}" value="${r.amount.toFixed(2)}" style="padding:6px 8px;font-size:14px"></div>
+            ${r.reason ? `<div class="muted small">${esc(r.reason)}</div>` : ''}`
+          : `<div class="row between"><span>${esc(r.merchant)}</span><span class="amt">${fmtMoney(r.amount)}</span></div>
+            <div class="muted small">${fmtDay(r.date)}${r.reason ? ' · ' + esc(r.reason) : ''}</div>`}
+            <select data-c="${i}" style="margin-top:6px;padding:6px 8px;font-size:14px">${S.cats.map(c => `<option value="${esc(c.id)}" ${c.id === r.category ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+          </div></div>`).join('')}</div>`;
+    $$('[data-i]', view).forEach(cb => cb.addEventListener('change', () => { rows[cb.dataset.i].skip = !cb.checked; draw(); }));
+    $$('[data-f]', view).forEach(inp => inp.addEventListener('change', () => {
+      const r = rows[inp.dataset.r], f = inp.dataset.f;
+      if (f === 'amount') { const n = parseFloat(inp.value.replace(/[$,\s]/g, '')); if (n > 0) r.amount = n; }
+      else if (f === 'date') { if (inp.value) r.date = inp.value; }
+      else { r.merchant = inp.value.trim() || r.merchant; if (!r.userCat) { const c = categorize(r.merchant, S.rules); if (c) { r.category = c; draw(); } } }
+      if (f === 'amount') draw();
+    }));
+    $$('[data-c]', view).forEach(s => s.addEventListener('change', () => { rows[s.dataset.c].category = s.value; rows[s.dataset.c].userCat = true; }));
+    const sk = $('#imp-skip');
+    if (sk) sk.addEventListener('click', async () => { await finishStatement(); S.importRows = null; toast('Statement skipped'); go('home'); });
+    $('#imp-go').addEventListener('click', async () => {
+      const sel = rows.filter(r => !r.skip);
+      await DB.putMany('entries', sel.map(r => ({ id: uid(), created: Date.now(), source: 'statement', date: r.date, amount: r.amount,
+        merchant: r.merchant, category: r.category, note: '' })));
+      for (const r of sel.filter(r => r.userCat)) await learnRule(r.merchant, r.category);
+      await reloadCache(); Backup.changed();
+      await finishStatement();
+      S.importRows = null; toast(`Added ${sel.length} expenses`);
+      if (sel.length) S.month = monthKey(sel[0].date);
+      go('home');
+    });
+  };
+  draw();
+  $('#imp-cancel').addEventListener('click', () => { S.importRows = null; S.importFile = null; renderSettings(); });
+}
+
+async function finishStatement() {
+  if (!S.importFile) return;
+  await Statements.markDone(S.importFile);
+  S.newStatements = (S.newStatements || []).filter(f => f.id !== S.importFile.id);
+  S.importFile = null;
+}
+
+// ---------------- boot ----------------
+const APP_VERSION = '1.3.0';
+(async function boot() {
+  await ensureDefaults();
+  await reloadCache();
+  const n = await runRecurring();
+  if (n) { Backup.changed(); setTimeout(() => toast(`Added ${n} recurring expense${n === 1 ? '' : 's'}`), 300); }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  render();
+  // Daily safety backup when the app is opened.
+  const last = await DB.getMeta('lastBackup', 0);
+  if (navigator.onLine && Date.now() - last > 86400000 && await DB.getMeta('dirty', false)) Backup.dropboxBackup().catch(() => {});
+  checkStatements().then(() => { if (S.newStatements && S.newStatements.length && S.tab === 'home') render(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Re-check recurring items when the app comes back to the foreground on a new day.
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return;
+    const n = await runRecurring(); if (n) Backup.changed();
+    const before = (S.newStatements || []).length;
+    await checkStatements(true);
+    if (n || (S.newStatements || []).length !== before) { if (!S.importRows) render(); }
+  });
+})();

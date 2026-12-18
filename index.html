@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Expenses">
+  <title>Expenses</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="title">Expenses</h1>
+    <div id="topbar-action"></div>
+  </header>
+  <main id="view" aria-live="polite"></main>
+  <nav class="tabbar" aria-label="Sections">
+    <button data-tab="home" class="active"><span class="ti">⌂</span>Overview</button>
+    <button data-tab="entries"><span class="ti">☰</span>Entries</button>
+    <button data-tab="add" class="add-tab"><span class="ti">＋</span>Add</button>
+    <button data-tab="recurring"><span class="ti">↻</span>Recurring</button>
+    <button data-tab="settings"><span class="ti">⚙</span>Settings</button>
+  </nav>
+  <div id="toast" role="status"></div>
+  <script src="js/db.js"></script>
+  <script src="js/logic.js"></script>
+  <script src="js/receipt.js"></script>
+  <script src="js/backup.js"></script>
+  <script src="js/importer.js"></script>
+  <script src="js/statements.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
