@@ -8,7 +8,7 @@ const S = { tab: 'home', month: monthKey(todayISO()), cats: [], rules: [], editE
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600);
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), Math.min(15000, 2000 + msg.length * 60));
 }
 const catById = id => S.cats.find(c => c.id === id) || { id, name: 'Uncategorized', color: '#999', budget: 0 };
 async function reloadCache() {
@@ -477,7 +477,7 @@ async function renderSettings() {
       const code = $('#dbxcode').value.trim(); if (!code) return toast('Paste the code from Dropbox');
       ev.target.disabled = true;
       try { await Backup.dropboxFinish(code); await Backup.dropboxBackup(); await Statements.ensureFolder(await Backup.dropboxToken()); toast('Dropbox connected and backed up'); renderSettings(); }
-      catch (e) { toast(e.message); ev.target.disabled = false; }
+      catch (e) { toast(e.message); ev.target.disabled = false; if (await Backup.dropboxConnected()) setTimeout(renderSettings, 400); }
     });
   }
 }
@@ -539,7 +539,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();

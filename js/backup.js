@@ -86,7 +86,7 @@ const Backup = (() => {
         'Dropbox-API-Arg': JSON.stringify({ path, mode: 'overwrite', mute: true }) },
       body: new Blob([text]),
     });
-    if (!r.ok) throw new Error('Dropbox upload failed (' + r.status + ')');
+    if (!r.ok) throw new Error(await dropboxError(r, 'upload'));
   }
 
   // Writes /expenses-latest.json and a dated copy /history/expenses-YYYY-MM-DD.json in the app's Dropbox folder.
@@ -108,8 +108,16 @@ const Backup = (() => {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Dropbox-API-Arg': JSON.stringify({ path: '/expenses-latest.json' }) },
     });
-    if (!r.ok) throw new Error('No backup found in Dropbox (' + r.status + ')');
+    if (!r.ok) throw new Error(r.status === 409 ? 'No backup found in Dropbox yet' : await dropboxError(r, 'restore'));
     await restore(await r.json());
+  }
+
+  // Turn Dropbox's error reply into a plain explanation.
+  async function dropboxError(r, what) {
+    const t = await r.text().catch(() => '');
+    if (/scope/i.test(t)) return 'Dropbox permissions are missing. In the Dropbox app console, tick files.metadata.read, files.content.write and files.content.read, tap Submit, then Disconnect and connect again here.';
+    if (r.status === 401) return 'Dropbox sign-in expired. Disconnect and connect again in Settings.';
+    return `Dropbox ${what} failed (${r.status})${t ? ': ' + t.slice(0, 200) : ''}`;
   }
 
   async function dropboxDisconnect() { await DB.setMeta('dbx', null); }
