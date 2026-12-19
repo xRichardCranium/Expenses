@@ -810,7 +810,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.6.2';
+const APP_VERSION = '1.6.3';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();

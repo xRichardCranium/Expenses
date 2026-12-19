@@ -1,10 +1,10 @@
 // Offline support. Bump VERSION when you change any file so phones pick up the update.
-const VERSION = 'v1.6.2';
+const VERSION = 'v1.6.3';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/db.js', 'js/merchants.js', 'js/logic.js', 'js/receipt.js',
   'js/backup.js', 'js/importer.js', 'js/statements.js', 'js/setup.js', 'js/app.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open('shell-' + VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open('shell-' + VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -19,7 +19,7 @@ self.addEventListener('fetch', e => {
   const cacheName = isVendor ? 'ocr-engine' : 'shell-' + VERSION;
   e.respondWith(caches.open(cacheName).then(async cache => {
     const hit = await cache.match(e.request, { ignoreSearch: true });
-    const net = fetch(e.request).then(res => { if (res.ok) cache.put(e.request, res.clone()); return res; });
+    const net = fetch(e.request, isVendor ? {} : { cache: 'no-cache' }).then(res => { if (res.ok) cache.put(e.request, res.clone()); return res; });
     if (hit) { if (!isVendor) net.catch(() => {}); return hit; } // shell: serve cached, refresh in background
     return net;
   }));
