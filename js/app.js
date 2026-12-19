@@ -61,6 +61,7 @@ async function renderHome() {
     .filter(r => r.spent > 0 || r.c.budget > 0)
     .sort((a, b) => b.spent - a.spent);
 
+  const incomeTotal = (await DB.getMeta('income', [])).reduce((a, i) => a + (+i.amount || 0), 0);
   const ns = S.newStatements || [];
   const otherCount = (await DB.all('entries')).filter(e => e.category === 'other' || !S.cats.some(c => c.id === e.category)).length;
   const sortBanner = otherCount ? `<div class="banner" style="background:var(--card);color:var(--text);border-color:var(--line)">
@@ -80,6 +81,11 @@ async function renderHome() {
       ${isCurrent && budget > total ? `<div class="muted small" style="margin-top:4px">About ${fmtMoney((budget - total) / daysLeft)} a day for the ${daysLeft} days left</div>` : ''}`
       : `<div class="muted small" style="margin-top:6px">Set monthly budgets in Settings to track against them.</div>`}
   </div>
+  ${incomeTotal ? `<div class="card"><div class="row between"><span class="muted small">Income (monthly, take-home)</span><strong>${fmtMoney(incomeTotal)}</strong></div>
+    <div class="row between small" style="margin-top:6px"><span class="muted">Left after spending so far</span>
+      <strong class="${incomeTotal - total < 0 ? 'over-t' : 'ok-t'}">${fmtMoney(incomeTotal - total)}</strong></div>
+    ${budget ? `<div class="row between small" style="margin-top:4px"><span class="muted">Planned left over (income − budget)</span><span>${fmtMoney(incomeTotal - budget)}</span></div>` : ''}
+  </div>` : ''}
   <div class="card"><h2>By category</h2>
     ${rows.length ? rows.map(({ c, spent }) => `
       <div class="cat-row" data-cat="${esc(c.id)}">
@@ -136,6 +142,27 @@ async function renderSort() {
       card.style.transition = 'opacity .2s'; card.style.opacity = '0';
       setTimeout(renderSort, 200);
     }));
+  });
+}
+
+// ---------------- Setup code review ----------------
+function renderSetup() {
+  const d = S.setup;
+  setTop('Review setup', '<button class="btn inline secondary" id="setup-cancel">Cancel</button>');
+  const catName = id => (S.cats.find(c => c.id === id) || (d.categories || []).find(c => c.id === id) || { name: id }).name;
+  view.innerHTML = `
+    ${(d.income || []).length ? `<div class="card"><h2>Income</h2>${d.income.map(i => `<div class="list-item"><div class="grow">${esc(i.name)}</div><div class="amt">${fmtMoney(i.amount)}</div></div>`).join('')}</div>` : ''}
+    ${(d.budgets || []).length ? `<div class="card"><h2>Monthly budgets</h2>${d.budgets.map(b => `<div class="list-item"><div class="grow">${esc(catName(b.category))}${b.note ? `<div class="muted small">${esc(b.note)}</div>` : ''}</div><div class="amt">${fmtMoney(b.amount)}</div></div>`).join('')}</div>` : ''}
+    ${(d.recurring || []).length ? `<div class="card"><h2>Recurring bills</h2><div class="muted small">Added on their due day each month, starting ${fmtDay(d.recurring[0].startDate)}. You can change any due day in Recurring.</div>
+      ${d.recurring.map(r => `<div class="list-item"><div class="grow">${esc(r.name)}<div class="muted small">${esc(catName(r.category))} · day ${+r.startDate.slice(8)}</div></div><div class="amt">${fmtMoney(r.amount)}</div></div>`).join('')}</div>` : ''}
+    <button class="btn" id="setup-apply">Add all of this</button>`;
+  $('#setup-cancel').addEventListener('click', () => { S.setup = null; renderSettings(); });
+  $('#setup-apply').addEventListener('click', async ev => {
+    ev.target.disabled = true;
+    const r = await Setup.apply(d);
+    S.setup = null; await reloadCache(); Backup.changed();
+    toast(`Added ${r.recurring} recurring bill${r.recurring === 1 ? '' : 's'}, ${r.budgets} budgets${r.income ? ' and your income' : ''}`);
+    go('home');
   });
 }
 
@@ -512,6 +539,7 @@ function renderRecurringForm(r) {
 // ---------------- Settings ----------------
 async function renderSettings() {
   if (S.importRows) return renderImport();
+  if (S.setup) return renderSetup();
   setTop('Settings');
   const connected = await Backup.dropboxConnected();
   const pending = await DB.getMeta('dbx_pending');
@@ -519,6 +547,7 @@ async function renderSettings() {
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
   const learned = S.rules.filter(r => r.learned).sort((a, b) => a.pattern.localeCompare(b.pattern));
   const custom = S.rules.filter(r => !r.learned);
+  const income = await DB.getMeta('income', []);
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 
   view.innerHTML = `
@@ -530,6 +559,20 @@ async function renderSettings() {
       <button class="btn inline danger" data-delcat="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">✕</button></div>`).join('')}
     <div class="row" style="margin-top:10px"><input id="newcat" placeholder="New category" class="grow"><button class="btn inline" id="addcat">Add</button></div>
     <div class="muted small" style="margin-top:8px">Total budget: ${fmtMoney(S.cats.reduce((s, c) => s + (+c.budget || 0), 0))} / month</div>
+  </div>
+
+  <div class="card"><h2>Monthly income</h2>
+    <div class="muted small">Take-home pay per month. Used to show what's left over.</div>
+    ${income.map((i, n) => `<div class="row cat-row"><input value="${esc(i.name)}" data-iname="${n}" class="grow">
+      <input inputmode="decimal" value="${(+i.amount).toFixed(2)}" data-iamt="${n}" style="width:110px">
+      <button class="btn inline danger" data-idel="${n}" aria-label="Remove">✕</button></div>`).join('')}
+    <button class="btn secondary" id="inc-add">Add income</button>
+  </div>
+
+  <div class="card"><h2>Load a setup code</h2>
+    <div class="muted small">Paste a setup code to add budgets, recurring bills and income in one go. Nothing you already have is erased.</div>
+    <textarea id="setupcode" rows="3" placeholder="EXP1:…" autocapitalize="off" autocomplete="off" style="margin-top:8px;font-size:13px"></textarea>
+    <button class="btn secondary" id="setup-load">Review setup</button>
   </div>
 
   <div class="card"><h2>Import card statement</h2>
@@ -625,6 +668,18 @@ async function renderSettings() {
     if (!confirm('Replace all data on this phone with this backup?')) return;
     try { await Backup.restore(JSON.parse(await f.text())); await reloadCache(); toast('Backup restored'); go('home'); }
     catch (e) { toast(e.message); }
+  });
+
+  // income
+  const saveIncome = async () => { await DB.setMeta('income', income); Backup.changed(); };
+  $$('[data-iname]').forEach(i => i.addEventListener('change', () => { income[i.dataset.iname].name = i.value.trim() || 'Income'; saveIncome(); }));
+  $$('[data-iamt]').forEach(i => i.addEventListener('change', () => { income[i.dataset.iamt].amount = parseFloat(i.value.replace(/[$,\s]/g, '')) || 0; saveIncome(); }));
+  $$('[data-idel]').forEach(b => b.addEventListener('click', async () => { income.splice(+b.dataset.idel, 1); await saveIncome(); renderSettings(); }));
+  $('#inc-add').addEventListener('click', async () => { income.push({ id: uid(), name: 'Income', amount: 0 }); await saveIncome(); renderSettings(); });
+
+  // setup code
+  $('#setup-load').addEventListener('click', () => {
+    try { S.setup = Setup.decode($('#setupcode').value); renderSettings(); } catch (e) { toast(e.message); }
   });
 
   // statement import
@@ -738,7 +793,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();

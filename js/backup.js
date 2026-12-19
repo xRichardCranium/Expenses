@@ -5,6 +5,7 @@ const Backup = (() => {
   async function snapshot() {
     const out = { app: 'expenses', version: 1, exportedAt: new Date().toISOString() };
     for (const s of DATA_STORES) out[s] = await DB.all(s);
+    out.income = await DB.getMeta('income', []);
     return out;
   }
 
@@ -14,6 +15,7 @@ const Backup = (() => {
       await DB.clear(s);
       if (Array.isArray(data[s])) await DB.putMany(s, data[s]);
     }
+    if (Array.isArray(data.income)) await DB.setMeta('income', data.income);
   }
 
   function csv(entries, cats) {
