@@ -11,6 +11,10 @@ const DEFAULT_CATEGORIES = [
   { id: 'subscriptions', name: 'Subscriptions', budget: 0, color: '#0891b2' },
   { id: 'health', name: 'Health', budget: 0, color: '#dc2626' },
   { id: 'insurance', name: 'Insurance', budget: 0, color: '#475569' },
+  { id: 'home', name: 'Home & Furniture', budget: 0, color: '#9a6b3f' },
+  { id: 'pets', name: 'Pets', budget: 0, color: '#65a30d' },
+  { id: 'travel', name: 'Travel', budget: 0, color: '#0284c7' },
+  { id: 'personal', name: 'Personal Care', budget: 0, color: '#c026d3' },
   { id: 'other', name: 'Other', budget: 0, color: '#78716c' },
 ];
 
@@ -44,13 +48,20 @@ const fmtDay = iso => parseISO(iso).toLocaleDateString(undefined, { weekday: 'sh
 const normalizeMerchant = s => (s || '').toLowerCase().replace(/[#*]\s*\d+/g, ' ').replace(/\d{3,}/g, ' ').replace(/[^a-z0-9&'.+\- ]/g, ' ').replace(/\s+/g, ' ').trim();
 
 function categorize(merchant, rules) {
-  const m = normalizeMerchant(merchant);
-  if (!m) return null;
-  // learned rules first (exact phrase contained), longest pattern wins
-  const learned = rules.filter(r => r.learned && m.includes(r.pattern)).sort((a, b) => b.pattern.length - a.pattern.length);
+  if (!normalizeMerchant(merchant)) return null;
+  const exists = id => typeof S === 'undefined' || !S.cats.length || S.cats.some(c => c.id === id);
+  // 1. Your own choices (learned) win. Compared ignoring spaces, case, "&"/"and", ".com".
+  const compact = compactName(merchant);
+  const learned = rules.filter(r => r.learned && compactName(r.pattern).length >= 3 && compact.includes(compactName(r.pattern)) && exists(r.category))
+    .sort((a, b) => b.pattern.length - a.pattern.length);
   if (learned.length) return learned[0].category;
+  // 2. Built-in list of stores and brands (js/merchants.js), then hint words.
+  const b = brandCategory(merchant);
+  if (b && exists(b)) return b;
+  // 3. Older keyword rules kept in the database.
+  const m = normalizeMerchant(merchant);
   for (const r of rules.filter(r => !r.learned)) {
-    try { if (new RegExp(r.pattern, 'i').test(' ' + m + ' ')) return r.category; } catch { /* bad user pattern */ }
+    try { if (new RegExp(r.pattern, 'i').test(' ' + m + ' ') && exists(r.category)) return r.category; } catch { /* bad pattern */ }
   }
   return null;
 }
@@ -61,6 +72,20 @@ async function learnRule(merchant, category) {
   if (key.length < 3 || !category) return;
   const id = 'learned-' + key;
   await DB.put('rules', { id, pattern: key, category, learned: true });
+}
+
+// Re-run auto-categorization on entries you haven't categorized yourself.
+async function resortEntries(rules) {
+  const entries = await DB.all('entries');
+  const changed = [];
+  for (const e of entries) {
+    if (e.catSource === 'user' || e.source === 'recurring' || !e.merchant) continue;
+    if (e.source === 'manual' && !e.catSource) continue; // older manual entries: you picked those
+    const c = categorize(e.merchant, rules);
+    if (c && c !== e.category) { e.category = c; e.catSource = 'auto'; changed.push(e); }
+  }
+  if (changed.length) await DB.putMany('entries', changed);
+  return changed.length;
 }
 
 // ---------- recurring ----------
@@ -103,6 +128,17 @@ async function runRecurring() {
 async function ensureDefaults() {
   const cats = await DB.all('categories');
   if (!cats.length) await DB.putMany('categories', DEFAULT_CATEGORIES.map((c, i) => ({ ...c, order: i })));
+  // v2: add categories introduced later, then re-sort past imported entries with the bigger store list.
+  if ((await DB.getMeta('catsVersion', 1)) < 2) {
+    if (cats.length) {
+      const add = DEFAULT_CATEGORIES.filter(d => ['home', 'pets', 'travel', 'personal'].includes(d.id) && !cats.some(c => c.id === d.id))
+        .map((c, i) => ({ ...c, order: cats.length + i }));
+      if (add.length) await DB.putMany('categories', add);
+      const other = cats.find(c => c.id === 'other'); if (other) { other.order = 999; await DB.put('categories', other); }
+    }
+    await DB.setMeta('catsVersion', 2);
+    await DB.setMeta('needsResort', true);
+  }
   const rules = await DB.all('rules');
   if (!rules.some(r => !r.learned)) await DB.putMany('rules', DEFAULT_RULES);
 }

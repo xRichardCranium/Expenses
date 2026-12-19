@@ -190,7 +190,7 @@ async function renderAdd() {
       ${e ? '<button class="btn danger" id="del">Delete</button>' : ''}
     </div>`;
 
-  let category = cur.category, userPicked = !!e;
+  let category = cur.category, userPicked = !!(e && e.catSource === 'user');
   const setCat = (id, auto) => {
     category = id;
     $$('#cats .chip').forEach(c => c.classList.toggle('sel', c.dataset.id === id));
@@ -227,14 +227,25 @@ async function renderAdd() {
         frequency: $('#freq').value, startDate: date, nextDate: date });
       await runRecurring();
     } else {
-      const entry = { ...(e || { id: uid(), created: Date.now(), source: S.draft ? 'receipt' : 'manual' }), amount, merchant, category, date, note };
+      const entry = { ...(e || { id: uid(), created: Date.now(), source: S.draft ? 'receipt' : 'manual' }), amount, merchant, category, date, note,
+        catSource: userPicked ? 'user' : 'auto' };
       if (!e && S.draft && S.draft.thumb) entry.receipt = S.draft.thumb;
       await DB.put('entries', entry);
     }
-    if (merchant) await learnRule(merchant, category);
+    let also = 0;
+    if (merchant && userPicked) {
+      await learnRule(merchant, category);
+      if (e && e.category !== category) { // fix the same store's other entries too
+        const key = compactName(merchant);
+        const same = (await DB.all('entries')).filter(x => x.id !== e.id && x.catSource !== 'user' && x.category !== category && compactName(x.merchant) === key);
+        same.forEach(x => { x.category = category; x.catSource = 'auto'; });
+        if (same.length) await DB.putMany('entries', same);
+        also = same.length;
+      }
+    }
     await reloadCache();
     Backup.changed();
-    toast(e ? 'Saved' : 'Expense added');
+    toast(also ? `Saved. Also moved ${also} other ${merchant} entr${also === 1 ? 'y' : 'ies'}.` : e ? 'Saved' : 'Expense added');
     S.month = monthKey(date);
     go(e ? 'entries' : 'home');
   });
@@ -380,8 +391,9 @@ async function renderSettings() {
       <label for="rkw">If the store name contains</label><input id="rkw" placeholder="e.g. duke energy">
       <label for="rcat2">Use category</label><select id="rcat2">${S.cats.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>
       <button class="btn secondary" id="addrule">Add rule</button></details>
-    <details><summary>Built-in keyword lists (${custom.length})</summary>
-      ${custom.map(r => `<div class="small" style="margin-top:8px"><b>${esc(catById(r.category).name)}:</b> <span class="muted">${esc(r.pattern.replace(/\|/g, ', ').replace(/\\/g, ''))}</span></div>`).join('')}</details>
+    <div class="muted small" style="margin-top:10px">Built-in list: ${BRAND_INDEX.length} stores and brands, plus hint words like "furniture" or "salon".</div>
+    <button class="btn secondary" id="resort">Re-sort past entries</button>
+    <div class="muted small">Re-checks entries you haven't categorized yourself.</div>
   </div>
   <div class="muted small" style="text-align:center;margin:20px 0">All data is stored only on this device.<br>Expenses v${APP_VERSION}</div>`;
 
@@ -412,6 +424,11 @@ async function renderSettings() {
     const kw = normalizeMerchant($('#rkw').value); if (kw.length < 2) return toast('Enter a keyword');
     await DB.put('rules', { id: 'learned-' + kw, pattern: kw, category: $('#rcat2').value, learned: true });
     await reloadCache(); Backup.changed(); toast('Rule added'); renderSettings();
+  });
+
+  $('#resort').addEventListener('click', async () => {
+    const n = await resortEntries(S.rules); if (n) Backup.changed();
+    toast(n ? `Re-sorted ${n} entr${n === 1 ? 'y' : 'ies'}` : 'Everything is already sorted');
   });
 
   // file backups
@@ -518,7 +535,7 @@ function renderImport() {
     $('#imp-go').addEventListener('click', async () => {
       const sel = rows.filter(r => !r.skip);
       await DB.putMany('entries', sel.map(r => ({ id: uid(), created: Date.now(), source: 'statement', date: r.date, amount: r.amount,
-        merchant: r.merchant, category: r.category, note: '' })));
+        merchant: r.merchant, category: r.category, note: '', catSource: r.userCat ? 'user' : 'auto' })));
       for (const r of sel.filter(r => r.userCat)) await learnRule(r.merchant, r.category);
       await reloadCache(); Backup.changed();
       await finishStatement();
@@ -539,10 +556,15 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();
+  if (await DB.getMeta('needsResort', false)) {
+    const r = await resortEntries(S.rules);
+    await DB.setMeta('needsResort', false);
+    if (r) { Backup.changed(); setTimeout(() => toast(`Re-sorted ${r} past entr${r === 1 ? 'y' : 'ies'} with the new store list`), 800); }
+  }
   const n = await runRecurring();
   if (n) { Backup.changed(); setTimeout(() => toast(`Added ${n} recurring expense${n === 1 ? '' : 's'}`), 300); }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

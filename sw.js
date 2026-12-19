@@ -1,6 +1,6 @@
 // Offline support. Bump VERSION when you change any file so phones pick up the update.
-const VERSION = 'v1.3.1';
-const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/db.js', 'js/logic.js', 'js/receipt.js',
+const VERSION = 'v1.4.0';
+const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'js/db.js', 'js/merchants.js', 'js/logic.js', 'js/receipt.js',
   'js/backup.js', 'js/importer.js', 'js/statements.js', 'js/app.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
