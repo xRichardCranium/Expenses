@@ -18,7 +18,7 @@ async function reloadCache() {
 function setTop(title, actionHTML = '') { $('#title').textContent = title; $('#topbar-action').innerHTML = actionHTML; }
 
 function go(tab, opts = {}) {
-  S.tab = tab; S.sorting = false;
+  S.tab = tab; S.sorting = false; S.trends = false;
   if (tab !== 'add') { S.editEntry = null; S.draft = null; }
   if (opts.entry !== undefined) S.editEntry = opts.entry;
   if (opts.draft !== undefined) S.draft = opts.draft;
@@ -44,7 +44,9 @@ function bindMonthNav() {
 // ---------------- Overview ----------------
 async function renderHome() {
   if (S.sorting) return renderSort();
-  setTop('Overview');
+  if (S.trends) return renderTrends();
+  setTop('Overview', '<button class="btn inline secondary" id="open-trends">Trends</button>');
+  $('#open-trends').addEventListener('click', () => { S.trends = true; window.scrollTo(0, 0); render(); });
   const entries = (await DB.all('entries')).filter(e => monthKey(e.date) === S.month);
   const spentBy = {};
   entries.forEach(e => { spentBy[e.category] = (spentBy[e.category] || 0) + e.amount; });
@@ -137,6 +139,96 @@ async function renderSort() {
   });
 }
 
+// ---------------- Monthly trends ----------------
+async function renderTrends() {
+  setTop('Monthly trends', '<button class="btn inline secondary" id="trends-done">Done</button>');
+  const months = +pref('trendMonths', '6');
+  const kind = pref('trendKind', 'bar');
+  let sel = []; try { sel = JSON.parse(pref('trendCats', '[]')).filter(id => S.cats.some(c => c.id === id)); } catch { /* ignore */ }
+  const end = monthKey(todayISO());
+  const keys = Array.from({ length: months }, (_, i) => shiftMonth(end, i - months + 1));
+  const entries = (await DB.all('entries')).filter(e => keys.includes(monthKey(e.date)) && (!sel.length || sel.includes(e.category)));
+  const totals = keys.map(k => entries.filter(e => monthKey(e.date) === k).reduce((s, e) => s + e.amount, 0));
+  const budget = sel.length ? S.cats.filter(c => sel.includes(c.id)).reduce((s, c) => s + (+c.budget || 0), 0) : S.cats.reduce((s, c) => s + (+c.budget || 0), 0);
+  const avg = totals.reduce((a, b) => a + b, 0) / (totals.filter(t => t > 0).length || 1);
+  const label = sel.length === 0 ? 'All spending' : sel.length === 1 ? catById(sel[0]).name : `${sel.length} categories`;
+  const short = k => new Date(+k.slice(0, 4), +k.slice(5) - 1, 1).toLocaleDateString(undefined, { month: 'short' });
+  const seg = (id, opts, cur) => `<div class="seg" id="${id}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(v) === String(cur) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
+  view.innerHTML = `<div class="row between" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${seg('t-kind', [['bar', 'Bars'], ['line', 'Line']], kind)}${seg('t-months', [[3, '3 mo'], [6, '6 mo'], [12, '12 mo']], months)}</div>
+    <div class="chips" id="t-cats" style="margin-bottom:12px"><button class="chip ${sel.length ? '' : 'sel'}" data-id="">All</button>
+      ${S.cats.map(c => `<button class="chip ${sel.includes(c.id) ? 'sel' : ''}" data-id="${esc(c.id)}"><span class="dot" style="background:${esc(c.color)};margin-right:6px"></span>${esc(c.name)}</button>`).join('')}</div>
+    <div class="card"><div class="muted small">${esc(label)} · monthly average</div><div class="big">${fmtMoney(avg)}</div>
+      <div class="small" id="t-read" style="min-height:20px;margin-top:4px"></div>
+      <div id="t-chart" style="margin-top:6px"></div></div>
+    <div class="card" style="padding:0 14px">${keys.slice().reverse().map((k, ri) => {
+      const i = keys.length - 1 - ri, t = totals[i], prev = i > 0 ? totals[i - 1] : null;
+      const ch = prev ? (t - prev) / prev * 100 : null;
+      return `<div class="list-item"><div class="grow">${esc(monthLabel(k))}</div>
+        ${ch == null || !isFinite(ch) ? '' : `<span class="small ${ch > 0 ? 'over-t' : 'ok-t'}" style="margin-right:10px">${ch > 0 ? '▲' : '▼'} ${Math.abs(ch).toFixed(0)}%</span>`}
+        <div class="amt">${fmtMoney(t)}</div></div>`;
+    }).join('')}</div>`;
+
+  const read = $('#t-read');
+  const showRead = i => { read.innerHTML = `<strong>${esc(monthLabel(keys[i]))}:</strong> ${fmtMoney(totals[i])}${budget ? ` <span class="muted">of ${fmtMoney(budget)} budget</span>` : ''}`; };
+  showRead(keys.length - 1);
+  drawTrend($('#t-chart'), keys.map(short), totals, { kind, budget, avg, onPick: showRead });
+
+  $('#trends-done').addEventListener('click', () => { S.trends = false; render(); });
+  $$('#t-kind button').forEach(b => b.addEventListener('click', () => { setPref('trendKind', b.dataset.v); renderTrends(); }));
+  $$('#t-months button').forEach(b => b.addEventListener('click', () => { setPref('trendMonths', b.dataset.v); renderTrends(); }));
+  $$('#t-cats .chip').forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.id;
+    const next = !id ? [] : sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id);
+    setPref('trendCats', JSON.stringify(next)); renderTrends();
+  }));
+}
+
+// Simple SVG chart: one series, bars or line, with average (and budget) reference lines. Tap a month to read it.
+function drawTrend(el, labels, values, { kind, budget, avg, onPick }) {
+  const css = getComputedStyle(document.documentElement);
+  const accent = css.getPropertyValue('--accent').trim(), line = css.getPropertyValue('--line').trim(),
+    muted = css.getPropertyValue('--muted').trim(), card = css.getPropertyValue('--card').trim(), over = css.getPropertyValue('--over').trim();
+  const W = Math.max(260, el.clientWidth), H = 210, L = 46, R = 8, T = 10, B = 24;
+  const max = Math.max(...values, budget || 0, 1) * 1.1;
+  const step = niceStep(max / 4);
+  const top = Math.ceil(max / step) * step;
+  const x0 = i => L + (W - L - R) * (i + 0.5) / labels.length;
+  const y = v => T + (H - T - B) * (1 - v / top);
+  const bw = Math.max(6, Math.min(36, (W - L - R) / labels.length - 8));
+  const money0 = v => v >= 1000 ? '$' + (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k' : '$' + Math.round(v);
+  let g = '';
+  for (let v = 0; v <= top + 1e-6; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${line}" stroke-width="1"/>
+    <text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="${muted}">${money0(v)}</text>`;
+  const every = labels.length > 8 && W < 520 ? 2 : 1;
+  labels.forEach((l, i) => { if ((labels.length - 1 - i) % every === 0) g += `<text x="${x0(i)}" y="${H - 6}" text-anchor="middle" font-size="11" fill="${muted}">${esc(l)}</text>`; });
+  if (kind === 'bar') {
+    values.forEach((v, i) => {
+      if (v <= 0) return;
+      const h = Math.max(2, y(0) - y(v)), x = x0(i) - bw / 2, yt = y(0) - h, r = Math.min(4, h, bw / 2);
+      g += `<path d="M${x},${y(0)} V${yt + r} Q${x},${yt} ${x + r},${yt} H${x + bw - r} Q${x + bw},${yt} ${x + bw},${yt + r} V${y(0)} Z" fill="${accent}" data-i="${i}" class="mk"/>`;
+    });
+  } else {
+    g += `<polyline points="${values.map((v, i) => x0(i) + ',' + y(v)).join(' ')}" fill="none" stroke="${accent}" stroke-width="2" stroke-linejoin="round"/>`;
+    values.forEach((v, i) => { g += `<circle cx="${x0(i)}" cy="${y(v)}" r="4.5" fill="${accent}" stroke="${card}" stroke-width="2" data-i="${i}" class="mk"/>`; });
+  }
+  const ref = (v, color, text) => v > 0 ? `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${color}" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="${W - R}" y="${y(v) - 4}" text-anchor="end" font-size="11" fill="${muted}" stroke="${card}" stroke-width="3" paint-order="stroke">${text}</text>` : '';
+  g += ref(avg, muted, 'avg');
+  if (budget) g += ref(budget, over, 'budget');
+  // big invisible tap targets, one per month
+  const colW = (W - L - R) / labels.length;
+  labels.forEach((_, i) => { g += `<rect x="${L + colW * i}" y="${T}" width="${colW}" height="${H - T - B}" fill="transparent" data-i="${i}" class="hit"/>`; });
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly totals chart" style="display:block;touch-action:pan-y">${g}</svg>`;
+  const mark = i => { $$('.mk', el).forEach(m => m.setAttribute('opacity', +m.dataset.i === i ? '1' : '0.45')); onPick(i); };
+  $$('.hit', el).forEach(h => { h.addEventListener('click', () => mark(+h.dataset.i)); h.addEventListener('mouseenter', () => mark(+h.dataset.i)); });
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  return [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw) || 10 * p;
+}
+
 async function checkStatements(quiet) {
   if (!navigator.onLine || !(await Backup.dropboxConnected())) return;
   try { S.newStatements = await Statements.findNew(); }
@@ -174,40 +266,83 @@ function bindBanner() {
 }
 
 // ---------------- Entries ----------------
+const SORTS = [['date-desc', 'Newest first'], ['date-asc', 'Oldest first'], ['amt-desc', 'Largest amount'], ['amt-asc', 'Smallest amount'],
+  ['store', 'Store A–Z'], ['category', 'Category']];
+const pref = (k, d) => { try { return localStorage.getItem('pref.' + k) || d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem('pref.' + k, v); } catch { /* private mode */ } };
+
+function sortEntries(list, by) {
+  const byDate = (a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0);
+  const f = {
+    'date-desc': byDate,
+    'date-asc': (a, b) => -byDate(a, b),
+    'amt-desc': (a, b) => b.amount - a.amount || byDate(a, b),
+    'amt-asc': (a, b) => a.amount - b.amount || byDate(a, b),
+    store: (a, b) => (a.merchant || '').localeCompare(b.merchant || '', undefined, { sensitivity: 'base' }) || byDate(a, b),
+    category: (a, b) => catById(a.category).name.localeCompare(catById(b.category).name) || byDate(a, b),
+  }[by] || byDate;
+  return list.slice().sort(f);
+}
+
+function entryRow(e, showDate) {
+  return `<div class="list-item" data-id="${esc(e.id)}">
+    <span class="dot" style="background:${esc(catById(e.category).color)}"></span>
+    <div class="grow"><div>${esc(e.merchant || catById(e.category).name)}${e.source === 'recurring' ? '<span class="tag">recurring</span>' : e.source === 'receipt' ? '<span class="tag">receipt</span>' : e.source === 'statement' ? '<span class="tag">card</span>' : ''}</div>
+      <div class="muted small">${showDate ? fmtDay(e.date) + ' · ' : ''}${esc(catById(e.category).name)}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
+    <div class="amt">${fmtMoney(e.amount)}</div></div>`;
+}
+
 async function renderEntries() {
   setTop('Entries');
+  const sortBy = pref('entrySort', 'date-desc');
   const all = (await DB.all('entries')).filter(e => monthKey(e.date) === S.month);
   const q = (S.search || '').toLowerCase();
-  const list = all.filter(e => (!S.filterCat || e.category === S.filterCat) &&
-    (!q || (e.merchant + ' ' + e.note + ' ' + catById(e.category).name).toLowerCase().includes(q)))
-    .sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
+  const list = sortEntries(all.filter(e => (!S.filterCat || e.category === S.filterCat) &&
+    (!q || (e.merchant + ' ' + e.note + ' ' + catById(e.category).name).toLowerCase().includes(q))), sortBy);
   const total = list.reduce((s, e) => s + e.amount, 0);
-  const byDay = {};
-  list.forEach(e => (byDay[e.date] = byDay[e.date] || []).push(e));
+
+  let body;
+  if (!list.length) body = '<div class="empty">Nothing here.</div>';
+  else if (sortBy.startsWith('date') || sortBy === 'category') {
+    // grouped: by day for date sorts, by category (with subtotal) for category sort
+    const groups = [];
+    list.forEach(e => {
+      const k = sortBy === 'category' ? e.category : e.date;
+      let g = groups[groups.length - 1];
+      if (!g || g.k !== k) groups.push(g = { k, items: [] });
+      g.items.push(e);
+    });
+    body = groups.map(g => `<div class="day-h">${sortBy === 'category'
+      ? esc(catById(g.k).name) + ' · ' + fmtMoney(g.items.reduce((s, e) => s + e.amount, 0)) : fmtDay(g.k)}</div>
+      <div class="card" style="padding:0 14px">${g.items.map(e => entryRow(e, sortBy === 'category')).join('')}</div>`).join('');
+  } else body = `<div class="card" style="padding:0 14px;margin-top:8px">${list.map(e => entryRow(e, true)).join('')}</div>`;
 
   view.innerHTML = `${monthNav()}
-    <div class="row" style="margin-bottom:10px"><input id="search" placeholder="Search" value="${esc(S.search || '')}">
-      <select id="fcat" style="max-width:45%"><option value="">All categories</option>${S.cats.map(c => `<option value="${esc(c.id)}" ${S.filterCat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-    <div class="muted small">${list.length} entries · ${fmtMoney(total)}</div>
-    ${list.length ? Object.keys(byDay).map(d => `<div class="day-h">${fmtDay(d)}</div><div class="card" style="padding:0 14px">${byDay[d].map(e => `
-      <div class="list-item" data-id="${esc(e.id)}">
-        <span class="dot" style="background:${esc(catById(e.category).color)}"></span>
-        <div class="grow"><div>${esc(e.merchant || catById(e.category).name)}${e.source === 'recurring' ? '<span class="tag">recurring</span>' : e.source === 'receipt' ? '<span class="tag">receipt</span>' : e.source === 'statement' ? '<span class="tag">card</span>' : ''}</div>
-          <div class="muted small">${esc(catById(e.category).name)}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
-        <div class="amt">${fmtMoney(e.amount)}</div></div>`).join('')}</div>`).join('')
-      : '<div class="empty">Nothing here.</div>'}`;
+    <div class="row" style="margin-bottom:8px"><input id="search" placeholder="Search" value="${esc(S.search || '')}">
+      <select id="fcat" style="max-width:45%" aria-label="Category"><option value="">All categories</option>${S.cats.map(c => `<option value="${esc(c.id)}" ${S.filterCat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="row between" style="margin-bottom:4px"><span class="muted small">${list.length} entries · ${fmtMoney(total)}</span>
+      <select id="sortby" aria-label="Sort by" style="width:auto;padding:6px 8px;font-size:14px">${SORTS.map(([v, l]) => `<option value="${v}" ${v === sortBy ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    ${body}`;
   bindMonthNav();
   const s = $('#search');
   s.addEventListener('input', () => { S.search = s.value; clearTimeout(s._t); s._t = setTimeout(async () => { await renderEntries(); const n = $('#search'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
   $('#fcat').addEventListener('change', e => { S.filterCat = e.target.value || null; renderEntries(); });
-  $$('.list-item[data-id]', view).forEach(li => li.addEventListener('click', async () => go('add', { entry: await DB.get('entries', li.dataset.id) })));
+  $('#sortby').addEventListener('change', e => { setPref('entrySort', e.target.value); renderEntries(); });
+  $$('.list-item[data-id]', view).forEach(li => li.addEventListener('click', async () => {
+    S.entriesScroll = window.scrollY; // come back to the same spot after editing
+    go('add', { entry: await DB.get('entries', li.dataset.id) });
+  }));
+  if (S.restoreScroll != null) { const y = S.restoreScroll; S.restoreScroll = null; requestAnimationFrame(() => window.scrollTo(0, y)); }
 }
+
+// Return to the entries list where you left it.
+function backToEntries() { S.restoreScroll = S.entriesScroll || 0; go('entries'); }
 
 // ---------------- Add / edit ----------------
 async function renderAdd() {
   const e = S.editEntry;
   const d = S.draft || {};
-  setTop(e ? 'Edit expense' : 'Add expense');
+  setTop(e ? 'Edit expense' : 'Add expense', e ? '<button class="btn inline secondary" id="edit-back">Back</button>' : '');
   const cur = e || { date: d.date || todayISO(), amount: d.total ?? '', merchant: d.merchant || '', category: d.category || '', note: '' };
   view.innerHTML = `
     ${e ? '' : `<div class="card"><div class="scan-box" id="scanbox">
@@ -236,6 +371,7 @@ async function renderAdd() {
       ${e ? '<button class="btn danger" id="del">Delete</button>' : ''}
     </div>`;
 
+  if (e) $('#edit-back').addEventListener('click', backToEntries);
   let category = cur.category, userPicked = !!(e && e.catSource === 'user');
   const setCat = (id, auto) => {
     category = id;
@@ -293,10 +429,10 @@ async function renderAdd() {
     Backup.changed();
     toast(also ? `Saved. Also moved ${also} other ${merchant} entr${also === 1 ? 'y' : 'ies'}.` : e ? 'Saved' : 'Expense added');
     S.month = monthKey(date);
-    go(e ? 'entries' : 'home');
+    if (e) { S.month = monthKey(e.date) === monthKey(date) ? S.month : monthKey(date); backToEntries(); } else go('home');
   });
   if (e) $('#del').addEventListener('click', async () => {
-    await DB.del('entries', e.id); Backup.changed(); toast('Deleted'); go('entries');
+    await DB.del('entries', e.id); Backup.changed(); toast('Deleted'); backToEntries();
   });
 }
 
@@ -602,7 +738,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.5.0';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();
