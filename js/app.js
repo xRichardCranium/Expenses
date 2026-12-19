@@ -10,6 +10,7 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), Math.min(15000, 2000 + msg.length * 60));
 }
+const isSaving = id => !!(S.cats.find(c => c.id === id) || {}).saving;
 const catById = id => S.cats.find(c => c.id === id) || { id, name: 'Uncategorized', color: '#999', budget: 0 };
 async function reloadCache() {
   S.cats = (await DB.all('categories')).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
@@ -50,8 +51,10 @@ async function renderHome() {
   const entries = (await DB.all('entries')).filter(e => monthKey(e.date) === S.month);
   const spentBy = {};
   entries.forEach(e => { spentBy[e.category] = (spentBy[e.category] || 0) + e.amount; });
-  const total = entries.reduce((s, e) => s + e.amount, 0);
-  const budget = S.cats.reduce((s, c) => s + (+c.budget || 0), 0);
+  const total = entries.filter(e => !isSaving(e.category)).reduce((s, e) => s + e.amount, 0);
+  const saved = entries.filter(e => isSaving(e.category)).reduce((s, e) => s + e.amount, 0);
+  const budget = S.cats.filter(c => !c.saving).reduce((s, c) => s + (+c.budget || 0), 0);
+  const saveGoal = S.cats.filter(c => c.saving).reduce((s, c) => s + (+c.budget || 0), 0);
   const [y, m] = S.month.split('-').map(Number);
   const isCurrent = S.month === monthKey(todayISO());
   const daysLeft = isCurrent ? daysInMonth(y, m - 1) - new Date().getDate() + 1 : 0;
@@ -60,6 +63,7 @@ async function renderHome() {
     .concat(Object.keys(spentBy).filter(id => !S.cats.some(c => c.id === id)).map(id => ({ c: catById(id), spent: spentBy[id] })))
     .filter(r => r.spent > 0 || r.c.budget > 0)
     .sort((a, b) => b.spent - a.spent);
+  const spendRows = rows.filter(r => !r.c.saving), saveRows = rows.filter(r => r.c.saving);
 
   const incomeTotal = (await DB.getMeta('income', [])).reduce((a, i) => a + (+i.amount || 0), 0);
   const ns = S.newStatements || [];
@@ -81,18 +85,29 @@ async function renderHome() {
       ${isCurrent && budget > total ? `<div class="muted small" style="margin-top:4px">About ${fmtMoney((budget - total) / daysLeft)} a day for the ${daysLeft} days left</div>` : ''}`
       : `<div class="muted small" style="margin-top:6px">Set monthly budgets in Settings to track against them.</div>`}
   </div>
-  ${incomeTotal ? `<div class="card"><div class="row between"><span class="muted small">Income (monthly, take-home)</span><strong>${fmtMoney(incomeTotal)}</strong></div>
-    <div class="row between small" style="margin-top:6px"><span class="muted">Left after spending so far</span>
-      <strong class="${incomeTotal - total < 0 ? 'over-t' : 'ok-t'}">${fmtMoney(incomeTotal - total)}</strong></div>
-    ${budget ? `<div class="row between small" style="margin-top:4px"><span class="muted">Planned left over (income − budget)</span><span>${fmtMoney(incomeTotal - budget)}</span></div>` : ''}
+  ${saved || saveGoal ? `<div class="card" style="border-color:var(--save)">
+    <div class="muted small">Saved & invested this month</div>
+    <div class="big" style="color:var(--save)">${fmtMoney(saved)}</div>
+    ${saveGoal ? `<div class="bar"><i style="background:var(--save);width:${Math.min(100, saved / saveGoal * 100)}%"></i></div>
+      <div class="row between small" style="margin-top:6px"><span class="muted">Goal ${fmtMoney(saveGoal)}</span>
+      <span>${saved >= saveGoal ? 'Goal reached' : fmtMoney(saveGoal - saved) + ' to go'}</span></div>` : ''}
+    ${saveRows.map(({ c, spent }) => `<div class="cat-row" data-cat="${esc(c.id)}"><div class="row between"><span class="row"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span>
+      <span><strong>${fmtMoney(spent)}</strong>${c.budget ? `<span class="muted small"> / ${fmtMoney(c.budget)}</span>` : ''}</span></div></div>`).join('')}
   </div>` : ''}
-  <div class="card"><h2>By category</h2>
-    ${rows.length ? rows.map(({ c, spent }) => `
+  ${incomeTotal ? `<div class="card"><div class="row between"><span class="muted small">Income (monthly, take-home)</span><strong>${fmtMoney(incomeTotal)}</strong></div>
+    <div class="row between small" style="margin-top:6px"><span class="muted">− Spent</span><span>${fmtMoney(total)}</span></div>
+    <div class="row between small" style="margin-top:2px"><span class="muted">− Saved & invested</span><span>${fmtMoney(saved)}</span></div>
+    <div class="row between small" style="margin-top:4px"><span class="muted">Left this month</span>
+      <strong class="${incomeTotal - total - saved < 0 ? 'over-t' : 'ok-t'}">${fmtMoney(incomeTotal - total - saved)}</strong></div>
+    ${budget || saveGoal ? `<div class="row between small" style="margin-top:4px"><span class="muted">Planned left over (income − budget − savings goal)</span><span>${fmtMoney(incomeTotal - budget - saveGoal)}</span></div>` : ''}
+  </div>` : ''}
+  <div class="card"><h2>Spending by category</h2>
+    ${spendRows.length ? spendRows.map(({ c, spent }) => `
       <div class="cat-row" data-cat="${esc(c.id)}">
         <div class="row between"><span class="row"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span>
         <span><strong>${fmtMoney(spent)}</strong>${c.budget ? `<span class="muted small"> / ${fmtMoney(c.budget)}</span>` : ''}</span></div>
         ${c.budget ? `<div class="bar"><i class="${barClass(spent, c.budget)}" style="width:${Math.min(100, spent / c.budget * 100)}%"></i></div>` : ''}
-      </div>`).join('') : '<div class="empty">No expenses yet this month.<br>Tap ＋ to add one.</div>'}
+      </div>`).join('') : '<div class="empty">No spending yet this month.<br>Tap ＋ to add one.</div>'}
   </div>
   ${recur.length ? `<div class="card"><h2>Still due this month</h2>${recur.sort((a, b) => a.nextDate.localeCompare(b.nextDate)).map(r => `
     <div class="list-item"><div class="grow">${esc(r.name)}<div class="muted small">${fmtDay(r.nextDate)}</div></div><div class="amt">${fmtMoney(r.amount)}</div></div>`).join('')}</div>` : ''}`;
@@ -174,17 +189,17 @@ async function renderTrends() {
   let sel = []; try { sel = JSON.parse(pref('trendCats', '[]')).filter(id => S.cats.some(c => c.id === id)); } catch { /* ignore */ }
   const end = monthKey(todayISO());
   const keys = Array.from({ length: months }, (_, i) => shiftMonth(end, i - months + 1));
-  const entries = (await DB.all('entries')).filter(e => keys.includes(monthKey(e.date)) && (!sel.length || sel.includes(e.category)));
+  const entries = (await DB.all('entries')).filter(e => keys.includes(monthKey(e.date)) && (sel.length ? sel.includes(e.category) : !isSaving(e.category)));
   const totals = keys.map(k => entries.filter(e => monthKey(e.date) === k).reduce((s, e) => s + e.amount, 0));
-  const budget = sel.length ? S.cats.filter(c => sel.includes(c.id)).reduce((s, c) => s + (+c.budget || 0), 0) : S.cats.reduce((s, c) => s + (+c.budget || 0), 0);
+  const budget = sel.length ? S.cats.filter(c => sel.includes(c.id)).reduce((s, c) => s + (+c.budget || 0), 0) : S.cats.filter(c => !c.saving).reduce((s, c) => s + (+c.budget || 0), 0);
   const avg = totals.reduce((a, b) => a + b, 0) / (totals.filter(t => t > 0).length || 1);
-  const label = sel.length === 0 ? 'All spending' : sel.length === 1 ? catById(sel[0]).name : `${sel.length} categories`;
+  const label = sel.length === 0 ? 'All spending (not savings)' : sel.length === 1 ? catById(sel[0]).name : `${sel.length} categories`;
   const short = k => new Date(+k.slice(0, 4), +k.slice(5) - 1, 1).toLocaleDateString(undefined, { month: 'short' });
   const seg = (id, opts, cur) => `<div class="seg" id="${id}">${opts.map(([v, l]) => `<button data-v="${v}" class="${String(v) === String(cur) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 
   view.innerHTML = `<div class="row between" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
       ${seg('t-kind', [['bar', 'Bars'], ['line', 'Line']], kind)}${seg('t-months', [[3, '3 mo'], [6, '6 mo'], [12, '12 mo']], months)}</div>
-    <div class="chips" id="t-cats" style="margin-bottom:12px"><button class="chip ${sel.length ? '' : 'sel'}" data-id="">All</button>
+    <div class="chips" id="t-cats" style="margin-bottom:12px"><button class="chip ${sel.length ? '' : 'sel'}" data-id="">All spending</button>
       ${S.cats.map(c => `<button class="chip ${sel.includes(c.id) ? 'sel' : ''}" data-id="${esc(c.id)}"><span class="dot" style="background:${esc(c.color)};margin-right:6px"></span>${esc(c.name)}</button>`).join('')}</div>
     <div class="card"><div class="muted small">${esc(label)} · monthly average</div><div class="big">${fmtMoney(avg)}</div>
       <div class="small" id="t-read" style="min-height:20px;margin-top:4px"></div>
@@ -314,7 +329,7 @@ function sortEntries(list, by) {
 function entryRow(e, showDate) {
   return `<div class="list-item" data-id="${esc(e.id)}">
     <span class="dot" style="background:${esc(catById(e.category).color)}"></span>
-    <div class="grow"><div>${esc(e.merchant || catById(e.category).name)}${e.source === 'recurring' ? '<span class="tag">recurring</span>' : e.source === 'receipt' ? '<span class="tag">receipt</span>' : e.source === 'statement' ? '<span class="tag">card</span>' : ''}</div>
+    <div class="grow"><div>${esc(e.merchant || catById(e.category).name)}${e.source === 'recurring' ? '<span class="tag">recurring</span>' : e.source === 'receipt' ? '<span class="tag">receipt</span>' : e.source === 'statement' ? '<span class="tag">card</span>' : ''}${isSaving(e.category) ? '<span class="tag" style="background:var(--save-soft);color:var(--save)">saving</span>' : ''}</div>
       <div class="muted small">${showDate ? fmtDay(e.date) + ' · ' : ''}${esc(catById(e.category).name)}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
     <div class="amt">${fmtMoney(e.amount)}</div></div>`;
 }
@@ -573,9 +588,11 @@ async function renderSettings() {
     ${S.cats.map(c => `<div class="row cat-row"><input type="color" value="${esc(c.color)}" data-color="${esc(c.id)}" style="width:38px;height:34px;padding:2px">
       <input value="${esc(c.name)}" data-name="${esc(c.id)}" class="grow">
       <input inputmode="decimal" value="${c.budget ? c.budget : ''}" placeholder="$0" data-budget="${esc(c.id)}" style="width:90px">
-      <button class="btn inline danger" data-delcat="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">✕</button></div>`).join('')}
+      <button class="btn inline danger" data-delcat="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">✕</button></div>
+      <label class="row small" style="margin:-4px 0 6px 48px;color:var(--muted)"><input type="checkbox" data-saving="${esc(c.id)}" ${c.saving ? 'checked' : ''}> Counts as savings, not spending</label>`).join('')}
     <div class="row" style="margin-top:10px"><input id="newcat" placeholder="New category" class="grow"><button class="btn inline" id="addcat">Add</button></div>
-    <div class="muted small" style="margin-top:8px">Total budget: ${fmtMoney(S.cats.reduce((s, c) => s + (+c.budget || 0), 0))} / month</div>
+    <div class="muted small" style="margin-top:8px">Spending budget: ${fmtMoney(S.cats.filter(c => !c.saving).reduce((s, c) => s + (+c.budget || 0), 0))} / month ·
+      Savings goal: ${fmtMoney(S.cats.filter(c => c.saving).reduce((s, c) => s + (+c.budget || 0), 0))} / month</div>
   </div>
 
   <div class="card"><h2>Monthly income</h2>
@@ -642,6 +659,7 @@ async function renderSettings() {
   // budgets & categories
   const saveCat = async (id, patch) => { const c = S.cats.find(x => x.id === id); Object.assign(c, patch); await DB.put('categories', c); Backup.changed(); };
   $$('[data-budget]').forEach(i => i.addEventListener('change', async () => { await saveCat(i.dataset.budget, { budget: parseFloat(i.value.replace(/[$,\s]/g, '')) || 0 }); renderSettings(); }));
+  $$('[data-saving]').forEach(i => i.addEventListener('change', async () => { await saveCat(i.dataset.saving, { saving: i.checked }); renderSettings(); }));
   $$('[data-name]').forEach(i => i.addEventListener('change', () => i.value.trim() && saveCat(i.dataset.name, { name: i.value.trim() })));
   $$('[data-color]').forEach(i => i.addEventListener('change', () => saveCat(i.dataset.color, { color: i.value })));
   $$('[data-delcat]').forEach(b => b.addEventListener('click', async () => {
@@ -810,7 +828,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.6.3';
+const APP_VERSION = '1.7.0';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();

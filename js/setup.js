@@ -22,7 +22,7 @@ const Setup = (() => {
     for (const c of d.categories || []) {
       if (!cats.some(x => x.id === c.id)) {
         const other = cats.find(x => x.id === 'other');
-        await DB.put('categories', { id: c.id, name: c.name, color: c.color || '#64748b', budget: 0, order: other ? (other.order ?? 99) - 0.5 : cats.length });
+        await DB.put('categories', { id: c.id, name: c.name, color: c.color || '#64748b', budget: 0, saving: !!c.saving || c.id === 'savings', order: other ? (other.order ?? 99) - 0.5 : cats.length });
         res.categories++;
       }
     }

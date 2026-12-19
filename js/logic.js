@@ -181,6 +181,11 @@ async function ensureDefaults() {
     await DB.setMeta('catsVersion', 2);
     await DB.setMeta('needsResort', true);
   }
+  if ((await DB.getMeta('catsVersion', 1)) < 3) {
+    const sv = (await DB.all('categories')).find(c => c.id === 'savings' || /saving|invest/i.test(c.name));
+    if (sv && sv.saving === undefined) { sv.saving = true; await DB.put('categories', sv); }
+    await DB.setMeta('catsVersion', 3);
+  }
   const rules = await DB.all('rules');
   if (!rules.some(r => !r.learned)) await DB.putMany('rules', DEFAULT_RULES);
 }
