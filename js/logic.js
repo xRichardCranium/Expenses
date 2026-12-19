@@ -47,6 +47,15 @@ const fmtDay = iso => parseISO(iso).toLocaleDateString(undefined, { weekday: 'sh
 // ---------- auto-categorization ----------
 const normalizeMerchant = s => (s || '').toLowerCase().replace(/[#*]\s*\d+/g, ' ').replace(/\d{3,}/g, ' ').replace(/[^a-z0-9&'.+\- ]/g, ' ').replace(/\s+/g, ' ').trim();
 
+function categorizeLearned(merchant, rules) {
+  const compact = compactName(merchant);
+  if (!compact) return null;
+  const exists = id => typeof S === 'undefined' || !S.cats.length || S.cats.some(c => c.id === id);
+  const hit = rules.filter(r => r.learned && compactName(r.pattern).length >= 3 && compact.includes(compactName(r.pattern)) && exists(r.category))
+    .sort((a, b) => b.pattern.length - a.pattern.length)[0];
+  return hit ? hit.category : null;
+}
+
 function categorize(merchant, rules) {
   if (!normalizeMerchant(merchant)) return null;
   const exists = id => typeof S === 'undefined' || !S.cats.length || S.cats.some(c => c.id === id);
@@ -81,7 +90,7 @@ async function resortEntries(rules) {
   for (const e of entries) {
     if (e.catSource === 'user' || e.source === 'recurring' || !e.merchant) continue;
     if (e.source === 'manual' && !e.catSource) continue; // older manual entries: you picked those
-    const c = categorize(e.merchant, rules);
+    const c = categorizeLearned(e.merchant, rules) || (posDining(e.raw) ? 'dining' : null) || categorize(e.merchant, rules) || (e.raw && categorize(e.raw, rules));
     if (c && c !== e.category) { e.category = c; e.catSource = 'auto'; changed.push(e); }
   }
   if (changed.length) await DB.putMany('entries', changed);

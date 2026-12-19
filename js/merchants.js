@@ -124,7 +124,7 @@ const MERCHANTS = {
 const KEYWORD_HINTS = [
   [/\b(electric|energy|power co|natural gas|water|sewer|utility|utilities|internet|wireless|broadband|cable)\b/, 'utilities'],
   [/\b(furniture|furnishings|mattress|sofa|decor|rugs?|lighting|hardware|lumber|flooring|cabinet|appliances?|home improvement)\b/, 'home'],
-  [/\b(restaurant|grill|cafe|coffee|bistro|diner|pizz\w*|taco\w*|sushi|kitchen|bar|pub|tavern|bakery|deli|bbq|eatery|burger\w*|wings?)\b/, 'dining'],
+  [/\b(restaurants?|ristorante|trattoria|osteria|cucina|taverna|grill[e]?|grillhouse|chophouse|steak\w*|cafe|caffe|coffee|espresso|roasters?|bistro|brasserie|diner|luncheonette|pizz\w*|taco\w*|taqueria|burrito\w*|cantina|mexican|tex mex|sushi|hibachi|teriyaki|ramen|noodles?|pho|thai|vietnamese|indian|curry|tandoor\w*|masala|chinese|wok|dumplings?|dim sum|bao|szechuan|sichuan|hunan|korean|kbbq|bibimbap|japanese|izakaya|poke|mediterranean|gyros?|kabob|kebab|shawarma|falafel|hummus|greek|italian|kitchen|bar|pub|tavern|saloon|taproom|tap house|taphouse|alehouse|brewing|brewhouse|beer garden|biergarten|wine bar|cocktail\w*|lounge|bakery|bakehouse|patisserie|pastry|deli|delicatessen|bagels?|bbq|barbecue|smokehouse|eatery|burgers?|wings?|chicken|hot chicken|fried|seafood|oysters?|crab\w*|lobster|fish|chowder|sandwich\w*|subs|hoagies?|cheesesteak\w*|biscuits?|waffles?|pancakes?|crepes?|brunch|breakfast|donuts?|doughnuts?|gelato|ice cream|creamery|frozen yogurt|froyo|custard|boba|bubble tea|tea house|teahouse|juice|smoothies?|acai|bowls|salads?|vegan|food truck|food hall|canteen|commissary|catering|chophouse|supper club|bodega)\b/, 'dining'],
   [/\b(market|grocery|grocer|foods|supermarket)\b/, 'groceries'],
   [/\b(fuel|gas|petro\w*|oil|parking|toll|auto|tire|car wash|transit)\b/, 'transport'],
   [/\b(pharmacy|clinic|medical|dental|health|hospital|doctor|md|dds|vision|fitness|gym)\b/, 'health'],
@@ -136,6 +136,10 @@ const KEYWORD_HINTS = [
   [/\b(cinema|theat(er|re)|tickets?|games?|bowl\w*|golf|museum|zoo|brewing|brewery|winery)\b/, 'fun'],
   [/\b(subscription|monthly plan|membership)\b/, 'subscriptions'],
 ];
+
+// Card-reader tags that restaurants use on statements: "TST* MOLLY WOOS", "UEP*...", "OLO*...".
+const POS_DINING = /^\s*(tst\s*\*|toast\s*\*|uep\s*\*|olo\s*\*|par\s*\*|spoton\s*\*?|bentobox|chownow|cn\s*\*|dd\s*\*\s*doordash|doordash|grubhub|ubereats|uber\s*eats|slice\s*\*|clover\s*\*\s*(rest|grill|cafe))/i;
+const posDining = raw => POS_DINING.test(raw || '');
 
 // "POLY & BARK", "Poly and Bark", "WWW.POLYANDBARK.COM" all become "polyandbark".
 const compactName = s => (s || '').toLowerCase()

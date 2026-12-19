@@ -168,7 +168,8 @@ const Importer = (() => {
       let skip = false, reason = '';
       if (it.credit || PAYMENT.test(it.raw)) { skip = true; reason = 'Payment/refund'; }
       const merchant = cleanMerchant(it.raw) || 'Unknown';
-      const category = categorize(merchant, rules) || categorize(it.raw, rules) || 'other';
+      const learned = categorizeLearned(merchant, rules);
+      const category = learned || (posDining(it.raw) ? 'dining' : null) || categorize(merchant, rules) || categorize(it.raw, rules) || 'other';
       const dup = existing.find(e => Math.abs(e.amount - it.amount) < 0.005 && Math.abs(parseISO(e.date) - parseISO(it.date)) <= 4 * 86400000);
       if (!skip && dup) { skip = true; reason = 'Already entered (' + (dup.merchant || 'same amount') + ')'; }
       return { date: it.date, raw: it.raw, merchant, amount: it.amount, category, skip, reason: reason || defaultReason };

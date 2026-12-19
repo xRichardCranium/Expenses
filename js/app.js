@@ -18,7 +18,7 @@ async function reloadCache() {
 function setTop(title, actionHTML = '') { $('#title').textContent = title; $('#topbar-action').innerHTML = actionHTML; }
 
 function go(tab, opts = {}) {
-  S.tab = tab;
+  S.tab = tab; S.sorting = false;
   if (tab !== 'add') { S.editEntry = null; S.draft = null; }
   if (opts.entry !== undefined) S.editEntry = opts.entry;
   if (opts.draft !== undefined) S.draft = opts.draft;
@@ -43,6 +43,7 @@ function bindMonthNav() {
 
 // ---------------- Overview ----------------
 async function renderHome() {
+  if (S.sorting) return renderSort();
   setTop('Overview');
   const entries = (await DB.all('entries')).filter(e => monthKey(e.date) === S.month);
   const spentBy = {};
@@ -59,7 +60,10 @@ async function renderHome() {
     .sort((a, b) => b.spent - a.spent);
 
   const ns = S.newStatements || [];
-  const banner = (ns.length ? `<div class="banner" style="background:var(--accent-soft);color:var(--text);border-color:var(--accent)">
+  const otherCount = (await DB.all('entries')).filter(e => e.category === 'other' || !S.cats.some(c => c.id === e.category)).length;
+  const sortBanner = otherCount ? `<div class="banner" style="background:var(--card);color:var(--text);border-color:var(--line)">
+    ${otherCount} entr${otherCount === 1 ? 'y is' : 'ies are'} in Other. <button class="btn inline" id="sort-other" style="margin-left:6px">Sort them</button></div>` : '';
+  const banner = sortBanner + (ns.length ? `<div class="banner" style="background:var(--accent-soft);color:var(--text);border-color:var(--accent)">
     ${ns.length === 1 ? `New statement in Dropbox: <b>${esc(ns[0].name)}</b>` : `${ns.length} new statements in Dropbox`}
     <button class="btn inline" id="stmt-review" style="margin-left:6px">Review</button></div>` : '') + await backupBanner();
   const recur = (await DB.all('recurring')).filter(r => !r.paused && r.nextDate && monthKey(r.nextDate) === S.month);
@@ -87,8 +91,50 @@ async function renderHome() {
   bindMonthNav();
   $$('.cat-row', view).forEach(r => r.addEventListener('click', () => { S.filterCat = r.dataset.cat; go('entries'); }));
   bindBanner();
+  const so = $('#sort-other');
+  if (so) so.addEventListener('click', () => { S.sorting = true; render(); });
   const sr = $('#stmt-review');
   if (sr) sr.addEventListener('click', () => reviewStatement(S.newStatements[0], sr));
+}
+
+// ---------------- Sort "Other": each store once, one tap files all its entries and remembers it ----------------
+async function renderSort() {
+  setTop('Sort Other', '<button class="btn inline secondary" id="sort-done">Done</button>');
+  const entries = (await DB.all('entries')).filter(e => e.category === 'other' || !S.cats.some(c => c.id === e.category));
+  const groups = {};
+  entries.forEach(e => {
+    const k = compactName(e.merchant) || 'unknown';
+    (groups[k] = groups[k] || { name: e.merchant || 'Unknown', items: [], total: 0 }).items.push(e);
+    groups[k].total += e.amount;
+  });
+  const list = Object.entries(groups).sort((a, b) => b[1].total - a[1].total);
+  const choices = S.cats.filter(c => c.id !== 'other');
+  view.innerHTML = list.length ? `<div class="muted small" style="margin:4px 2px 10px">Tap a category for each store. All its entries move, and the app remembers it for future statements.</div>
+    ${list.map(([k, g]) => `<div class="card" data-k="${esc(k)}">
+      <div class="row between"><strong>${esc(g.name)}</strong><span class="amt">${fmtMoney(g.total)}</span></div>
+      <div class="muted small">${g.items.length} entr${g.items.length === 1 ? 'y' : 'ies'} · latest ${fmtDay(g.items.map(i => i.date).sort().pop())}</div>
+      <div class="chips" style="margin-top:10px">${choices.map(c => `<button class="chip" data-cat="${esc(c.id)}">${esc(c.name)}</button>`).join('')}</div>
+      <input placeholder="Rename store (optional)" data-rename="${esc(k)}" value="" style="margin-top:8px;padding:8px 10px;font-size:15px">
+    </div>`).join('')}`
+    : '<div class="empty">Nothing left in Other. Nice.</div>';
+  $('#sort-done').addEventListener('click', () => { S.sorting = false; render(); });
+  $$('.card[data-k]', view).forEach(card => {
+    const g = groups[card.dataset.k];
+    $$('.chip', card).forEach(chip => chip.addEventListener('click', async () => {
+      const cat = chip.dataset.cat;
+      const rename = $('[data-rename]', card).value.trim();
+      g.items.forEach(e => { e.category = cat; e.catSource = 'user'; if (rename) e.merchant = rename; });
+      await DB.putMany('entries', g.items);
+      await learnRule(g.name, cat);
+      if (rename) await learnRule(rename, cat);
+      await reloadCache(); Backup.changed();
+      // other stores this new rule now explains get filed too
+      const more = await resortEntries(S.rules);
+      toast(`${rename || g.name} → ${catById(cat).name}${more ? ` (+${more} more sorted)` : ''}`);
+      card.style.transition = 'opacity .2s'; card.style.opacity = '0';
+      setTimeout(renderSort, 200);
+    }));
+  });
 }
 
 async function checkStatements(quiet) {
@@ -535,7 +581,7 @@ function renderImport() {
     $('#imp-go').addEventListener('click', async () => {
       const sel = rows.filter(r => !r.skip);
       await DB.putMany('entries', sel.map(r => ({ id: uid(), created: Date.now(), source: 'statement', date: r.date, amount: r.amount,
-        merchant: r.merchant, category: r.category, note: '', catSource: r.userCat ? 'user' : 'auto' })));
+        merchant: r.merchant, raw: r.raw, category: r.category, note: '', catSource: r.userCat ? 'user' : 'auto' })));
       for (const r of sel.filter(r => r.userCat)) await learnRule(r.merchant, r.category);
       await reloadCache(); Backup.changed();
       await finishStatement();
@@ -556,7 +602,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();
