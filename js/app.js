@@ -491,14 +491,31 @@ async function renderRecurring() {
   setTop('Recurring', '<button class="btn inline" id="newrec">＋ New</button>');
   const list = (await DB.all('recurring')).sort((a, b) => (a.nextDate || '').localeCompare(b.nextDate || ''));
   const monthly = list.filter(r => !r.paused).reduce((s, r) => s + monthlyEquivalent(r), 0);
+  const cur = monthKey(todayISO());
+  const backfillOptions = Array.from({ length: 12 }, (_, i) => shiftMonth(cur, i - 11));
+  const stmt = (await DB.all('entries')).filter(e => e.source === 'statement').map(e => e.date).sort()[0];
+  const backfillDefault = stmt ? monthKey(stmt) : shiftMonth(cur, -1);
   view.innerHTML = `<div class="card"><div class="muted small">Fixed costs, about per month</div><div class="big">${fmtMoney(monthly)}</div>
     <div class="muted small" style="margin-top:4px">These are added to your entries automatically on their due date.</div></div>
+    ${list.length ? `<div class="card"><h2>Add bills for past months</h2>
+      <div class="muted small">Fills in your monthly bills for earlier months, up to each bill's next due date. Bills already in your entries (same amount within 4 days, e.g. from a card statement) are skipped.</div>
+      <div class="row" style="margin-top:8px"><label for="bf-from" style="margin:0;white-space:nowrap">Starting</label>
+        <select id="bf-from">${backfillOptions.map(m => `<option value="${m}" ${m === backfillDefault ? 'selected' : ''}>${esc(monthLabel(m))}</option>`).join('')}</select></div>
+      <button class="btn secondary" id="bf-go">Add past bills</button></div>` : ''}
     <div class="card" style="padding:0 14px">${list.length ? list.map(r => `
       <div class="list-item" data-id="${esc(r.id)}"><span class="dot" style="background:${esc(catById(r.category).color)}"></span>
         <div class="grow"><div>${esc(r.name)}${r.paused ? '<span class="tag">paused</span>' : ''}</div>
         <div class="muted small">${freqLabel(r.frequency)} · next ${r.nextDate ? fmtDay(r.nextDate) : '—'}</div></div>
         <div class="amt">${fmtMoney(r.amount)}</div></div>`).join('')
       : '<div class="empty">No recurring expenses yet.<br>Add your mortgage, utilities and subscriptions here.</div>'}</div>`;
+  const bf = $('#bf-go');
+  if (bf) bf.addEventListener('click', async () => {
+    bf.disabled = true;
+    const r = await backfillRecurring($('#bf-from').value);
+    if (r.added) Backup.changed();
+    toast(r.added ? `Added ${r.added} past bill${r.added === 1 ? '' : 's'}${r.skipped ? `, skipped ${r.skipped} already there` : ''}` : 'Nothing to add: those months are already covered');
+    bf.disabled = false;
+  });
   $('#newrec').addEventListener('click', () => { S.editRecurring = { id: null }; render(); });
   $$('.list-item', view).forEach(li => li.addEventListener('click', async () => { S.editRecurring = await DB.get('recurring', li.dataset.id); render(); }));
 }
@@ -793,7 +810,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();

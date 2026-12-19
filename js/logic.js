@@ -110,6 +110,39 @@ function nextOccurrence(r, fromISO) {
 }
 
 // Create entries for any recurring expense whose due date has arrived.
+const recurringEntry = (r, date) => ({ id: uid(), date, amount: r.amount, merchant: r.name, category: r.category,
+  note: r.note || '', source: 'recurring', recurringId: r.id, created: Date.now(), catSource: 'user' });
+
+// Skip a bill if it's already in your entries: same bill that day, or the same amount within 4 days
+// (for example, Netflix already imported from your card statement).
+function alreadyPaid(entries, r, date) {
+  const d = parseISO(date);
+  return entries.some(e => (e.recurringId === r.id && e.date === date) ||
+    (Math.abs(e.amount - r.amount) < 0.005 && Math.abs(parseISO(e.date) - d) <= 4 * 86400000));
+}
+
+// Add monthly bills for earlier months (from fromMonth up to the bill's next due date).
+async function backfillRecurring(fromMonth) {
+  const list = (await DB.all('recurring')).filter(r => !r.paused);
+  const existing = await DB.all('entries');
+  const today = todayISO();
+  const out = []; let skipped = 0;
+  for (const r of list) {
+    if (r.frequency !== 'monthly') continue;
+    const day = Number((r.startDate || r.nextDate).slice(8, 10));
+    const stop = r.nextDate || today;
+    for (let m = fromMonth; ; m = shiftMonth(m, 1)) {
+      const [y, mo] = m.split('-').map(Number);
+      const date = toISO(new Date(y, mo - 1, Math.min(day, daysInMonth(y, mo - 1))));
+      if (date >= stop || date > today) break;
+      if (alreadyPaid(existing.concat(out), r, date)) { skipped++; continue; }
+      out.push(recurringEntry(r, date));
+    }
+  }
+  if (out.length) await DB.putMany('entries', out);
+  return { added: out.length, skipped };
+}
+
 async function runRecurring() {
   const list = await DB.all('recurring');
   const today = todayISO();
@@ -119,9 +152,9 @@ async function runRecurring() {
     let next = r.nextDate || r.startDate;
     const newEntries = [];
     let guard = 0;
+    const existing = await DB.all('entries');
     while (next <= today && (!r.endDate || next <= r.endDate) && guard++ < 400) {
-      newEntries.push({ id: uid(), date: next, amount: r.amount, merchant: r.name, category: r.category,
-        note: r.note || '', source: 'recurring', recurringId: r.id, created: Date.now() });
+      if (!alreadyPaid(existing, r, next)) newEntries.push(recurringEntry(r, next));
       next = nextOccurrence(r, next);
     }
     if (newEntries.length) {
