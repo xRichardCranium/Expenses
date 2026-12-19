@@ -810,7 +810,7 @@ async function finishStatement() {
 }
 
 // ---------------- boot ----------------
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.6.2';
 (async function boot() {
   await ensureDefaults();
   await reloadCache();
@@ -827,7 +827,16 @@ const APP_VERSION = '1.6.1';
   const last = await DB.getMeta('lastBackup', 0);
   if (navigator.onLine && Date.now() - last > 86400000 && await DB.getMeta('dirty', false)) Backup.dropboxBackup().catch(() => {});
   checkStatements().then(() => { if (S.newStatements && S.newStatements.length && S.tab === 'home') render(); });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(reg => reg.update()).catch(() => {});
+    // A new version was installed: reload once so it shows right away (not on the next open).
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded || S.tab === 'add' || S.importRows || S.setup) return;
+      reloaded = true; location.reload();
+    });
+  }
   // Re-check recurring items when the app comes back to the foreground on a new day.
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return;
